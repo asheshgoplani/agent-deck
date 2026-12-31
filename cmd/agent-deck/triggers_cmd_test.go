@@ -959,6 +959,32 @@ func TestSimpleTriggerMuteCLI(t *testing.T) {
 		if code == 0 || strings.Contains(out, "check trigger mute") {
 			t.Fatalf("session send should proceed to delivery attempt, not fail mute check: exit %d\n%s", code, out)
 		}
+		for _, tc := range []struct {
+			name       string
+			env, flags []string
+			refuse     bool
+		}{
+			{"ssh", []string{"SSH_CONNECTION=client 123 server 22"}, nil, false},
+			{"command_center", nil, []string{"--source", "command-center"}, false},
+			{"unit_command_center", []string{"XPC_SERVICE_NAME=com.example.poll"}, []string{"--source", "command-center"}, true},
+			{"named_ssh", nil, []string{"--source", "ssh:job"}, true},
+			{"unit", []string{"XPC_SERVICE_NAME=com.example.poll"}, []string{"--source", "cli:cli"}, true},
+		} {
+			for _, queue := range []bool{false, true} {
+				name := tc.name
+				args := append([]string{"session", "send", "ops", "hi", "--json"}, tc.flags...)
+				if queue {
+					name += "_queue"
+					args = append(args, "--queue")
+				}
+				t.Run(name, func(t *testing.T) {
+					out, code := runClean(t, home, tc.env, args...)
+					if strings.Contains(out, "check trigger mute") != tc.refuse || (tc.refuse && code != 1) {
+						t.Fatalf("want mute refusal %v, exit %d: %s", tc.refuse, code, out)
+					}
+				})
+			}
+		}
 		// Named trigger send MUST fail closed with check trigger mute.
 		out, code = runClean(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:ops", "--json")
 		if code != 1 || !strings.Contains(out, "check trigger mute") {
@@ -1129,6 +1155,69 @@ func TestTriggerPartialScanCLI(t *testing.T) {
 				if row, err := db.GetTrigger("systemd:good"); err != nil || row == nil || !row.Scanned || row.Unit != "good" {
 					t.Errorf("%s: healthy good.service lost binding: %+v (%v)", failure, row, err)
 				}
+			}
+		})
+	}
+}
+
+func TestTriggerMuteMoveWarning(t *testing.T) {
+	for _, mode := range []string{"scan", "list", "muted"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			dir := triggers.DefaultScanDirs(home).SystemdUser
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			unit := func(name, source string) {
+				t.Helper()
+				writeFile(t, filepath.Join(dir, name+".service"), "[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:"+source+"\n", 0600)
+			}
+			run := func(args ...string) string {
+				t.Helper()
+				out, stderr, code := runAgentDeckEnv(t, home, "", nil, args...)
+				if code != 0 {
+					t.Fatalf("%v: %s %s", args, out, stderr)
+				}
+				return out
+			}
+			run("add", "-t", "ops", "-c", "claude", "--no-parent", home)
+			unit("one", "old")
+			unit("two", "shared")
+			run("triggers", "scan")
+			run("triggers", "mute", "heartbeat:old", "--for", "2h")
+			if mode == "muted" {
+				run("triggers", "mute", "heartbeat:shared", "--for", "1h")
+			}
+			unit("one", "shared")
+			args := []string{"triggers", "scan"}
+			if mode == "list" {
+				args = []string{"triggers", "--json"}
+				var path string
+				if err := filepath.WalkDir(home, func(p string, d os.DirEntry, e error) error {
+					if e == nil && d.Name() == "state.db" {
+						path = p
+					}
+					return e
+				}); err != nil {
+					t.Fatal(err)
+				}
+				db, err := sql.Open("sqlite", path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = db.Exec("UPDATE metadata SET value='1' WHERE key=?", statedb.TriggerScanStampKey)
+				_ = db.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			msg := run(args...)
+			want := mode != "muted"
+			if strings.Contains(msg, "triggers mute") != want || want && (!strings.Contains(msg, "systemd:one") || !strings.Contains(msg, "heartbeat:shared")) {
+				t.Fatalf("move warning wanted=%v, got %s", want, msg)
+			}
+			if msg := run("triggers", "scan"); strings.Contains(msg, "triggers mute") {
+				t.Fatalf("reported twice: %s", msg)
 			}
 		})
 	}

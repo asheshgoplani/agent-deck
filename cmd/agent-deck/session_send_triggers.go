@@ -92,7 +92,11 @@ func (f *sendTriggerFire) mutedUntil() (time.Time, string, error) {
 	unit := f.source.UnitID()
 	until, err := f.db.TriggerMuteUntil(id, now)
 	if err != nil {
-		if f.source.IsTrigger() || unit != "" {
+		// SSH inferred from the connection and command-center asks are
+		// interactive. A named SSH job or a service unit is still a trigger.
+		interactive := (f.source.Kind == triggers.KindSSH && f.source.Inferred) ||
+			(f.source.Kind == triggers.KindChannel && f.source.Name == triggers.CommandCenter)
+		if unit != "" || (f.source.IsTrigger() && !interactive) {
 			return time.Time{}, "", err
 		}
 		logging.ForComponent(logging.CompSession).Warn("trigger_mute_check_failed",

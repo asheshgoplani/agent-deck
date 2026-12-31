@@ -855,3 +855,33 @@ func TestScanGapKeepsMuteWithoutRunnableUnit(t *testing.T) {
 		t.Fatalf("expired: %+v %v", row, err)
 	}
 }
+
+func TestTriggerMuteOnRemovedLegacyRow(t *testing.T) {
+	for _, name := range []string{"removed", "named"} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			now := time.Now().Truncate(time.Second)
+			until := now.Add(time.Hour)
+			row := TriggerRow{ID: "systemd:daily", Kind: "systemd", UnitKind: "systemd", Unit: "daily", Source: "daily", Target: "ops"}
+			if err := db.ReplaceScannedTriggers([]TriggerRow{row}); err != nil {
+				t.Fatal(err)
+			}
+			// The earlier writer stores a mute only on the discovered row.
+			if _, err := db.db.Exec("UPDATE triggers SET muted_until = ? WHERE id = ?", until.Unix(), row.ID); err != nil {
+				t.Fatal(err)
+			}
+			var next []TriggerRow
+			if name == "named" {
+				named := row
+				named.ID, named.Kind, named.Source = "heartbeat:jobs", "heartbeat", "jobs"
+				next = []TriggerRow{named}
+			}
+			if err := db.ReplaceScannedTriggers(next); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := db.TriggerMuteUntil(row.ID, now); err != nil || !got.Equal(until) {
+				t.Fatalf("unit mute after scan = %v, %v, want %v", got, err, until)
+			}
+		})
+	}
+}

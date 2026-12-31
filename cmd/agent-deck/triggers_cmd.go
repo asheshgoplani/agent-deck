@@ -18,6 +18,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"github.com/asheshgoplani/agent-deck/internal/triggers"
 )
 
@@ -93,6 +94,7 @@ func handleTriggers(profile string, args []string) {
 
 // triggersListJSON is `triggers --json` (CONTRACT v1).
 type triggersListJSON struct {
+	Warnings    []string          `json:"warnings,omitempty"`
 	Triggers    []triggers.View   `json:"triggers"`
 	Hosts       map[string]string `json:"hosts"`
 	Count       int               `json:"count"`
@@ -195,7 +197,7 @@ func handleTriggersList(profile string, args []string) {
 			}
 		}
 		db := storage.GetDB()
-		maybeRescanTriggers(db, profile)
+		doc.Warnings = maybeRescanTriggers(db, profile)
 		views, err := triggers.Load(db, session.TriggerResolver(session.GetEffectiveProfile(profile), instances), localHost, time.Now())
 		if err != nil {
 			out.Error(fmt.Sprintf("read triggers: %v", err), ErrCodeInvalidOperation)
@@ -314,20 +316,27 @@ func fetchRemoteTriggers(ctx context.Context, runner triggersRemoteRunner, name 
 
 // maybeRescanTriggers runs the bounded unit scan when the last one is older
 // than a day. Best-effort: a failed scan leaves the previous rows.
-func maybeRescanTriggers(db *statedb.StateDB, profile string) {
+func maybeRescanTriggers(db *statedb.StateDB, profile string) []string {
 	if db == nil || !triggers.ScanStale(db, triggerScanMaxAge, time.Now()) {
-		return
+		return nil
 	}
-	_, _ = runTriggerScan(db, profile)
+	warnings, _ := runTriggerScan(db, profile)
+	return warnings
 }
 
-func runTriggerScan(db *statedb.StateDB, profile string) (int, error) {
+func runTriggerScan(db *statedb.StateDB, profile string) ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	found, status := triggers.ScanWithStatus(triggers.DefaultScanDirs(home))
-	return len(found), triggers.ApplyScan(db, events.CurrentProfile(), triggers.Hostname(), found, status)
+	var warnings []string
+	status.OnMuteMove = func(unit, previous, current string) {
+		quote := func(value string) string { return tmux.ShellQuoteArgv([]string{agents.SanitizeForDisplay(value)}) }
+		warnings = append(warnings, fmt.Sprintf("%s moved from muted %s to unmuted %s. To mute all senders of the new source, run agent-deck -p %s triggers mute %s", agents.SanitizeForDisplay(unit), agents.SanitizeForDisplay(previous), agents.SanitizeForDisplay(current), quote(session.GetEffectiveProfile(profile)), quote(current)))
+	}
+	err = triggers.ApplyScan(db, events.CurrentProfile(), triggers.Hostname(), found, status)
+	return warnings, err
 }
 
 func handleTriggersScan(profile string, args []string) {
@@ -354,7 +363,8 @@ func handleTriggersScan(profile string, args []string) {
 		exitCLI(1)
 	}
 	db := storage.GetDB()
-	if _, err := runTriggerScan(db, profile); err != nil {
+	warnings, err := runTriggerScan(db, profile)
+	if err != nil {
 		out.Error(fmt.Sprintf("scan: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
@@ -364,7 +374,7 @@ func handleTriggersScan(profile string, args []string) {
 		out.Error(fmt.Sprintf("read triggers: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	doc := triggersListJSON{Triggers: triggers.Filter{}.Apply(views), Hosts: map[string]string{localHost: "ok"}, GeneratedAt: time.Now().UTC().Truncate(time.Second)}
+	doc := triggersListJSON{Warnings: warnings, Triggers: triggers.Filter{}.Apply(views), Hosts: map[string]string{localHost: "ok"}, GeneratedAt: time.Now().UTC().Truncate(time.Second)}
 	if doc.Triggers == nil {
 		doc.Triggers = []triggers.View{}
 	}
@@ -619,6 +629,9 @@ func shortTriggerID(id string) string {
 
 func renderTriggersTable(doc triggersListJSON, header string, now time.Time) string {
 	var b strings.Builder
+	for _, warning := range doc.Warnings {
+		fmt.Fprintln(&b, "Warning:", warning)
+	}
 	if header != "" {
 		b.WriteString(agents.SanitizeForDisplay(header) + "\n\n")
 	}

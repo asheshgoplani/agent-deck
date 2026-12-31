@@ -158,9 +158,18 @@ rescans, partial scans and unit removal/return, stays visible under
 problem) so it can be unmuted by id, and ends early with `triggers unmute`.
 Expired mutes are cleaned up automatically.
 
-When a uniquely bound unit changes from one named `--source` (`a`) to another
-(`b`), its active mute is copied to `b` once (keeping `a` muted; the later
-deadline wins), and `b` then covers every sender of `b`. A mute set on a
+When a unit moves between two named sources and each is unique to that
+unit at the time of its scan, the new source gets a copy of the active mute.
+The old source stays muted. The later deadline wins. This also silences
+senders outside the scan that use the new source ID.
+
+If the new source is shared by several scanned units, the scan leaves its
+mute unchanged. When a previously unique muted unit joins an unmuted shared
+source, the command that detects the move (`triggers` or `triggers scan`)
+shows a one-time warning and the command to mute the shared source.
+JSON output includes the warning in `warnings`.
+
+A mute set on a
 unit's own scheduler id (`systemd:<unit>`, `launchd:<label>`) remains active
 as a backstop and can be muted or unmuted directly by that unit id even while
 the unit runs under a named `--source`; muting that unit under its named

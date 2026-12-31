@@ -192,6 +192,8 @@ const TriggerScanStampKey = "triggers_scanned_at"
 // read errors that only mark the scan incomplete if the unit was previously listed.
 type TriggerScanStatus struct {
 	Failed, Probes map[string]bool
+	// OnMuteMove reports changes to an unmuted shared source after commit.
+	OnMuteMove func(unit, previous, current string)
 }
 
 func triggerUnitID(unitKind, unit string) string {
@@ -337,6 +339,16 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus)
 				return err
 			}
 		}
+		// A previous version can still write a mute to the discovery row
+		// after migration. Preserve its deadline before removing that row.
+		if _, err := tx.Exec(`
+            INSERT INTO trigger_mutes (id, kind, source, muted_until)
+            SELECT id, kind, source, muted_until FROM triggers
+            WHERE scanned = 2 AND pushed = 0 AND muted_until > ?
+            ON CONFLICT(id) DO UPDATE SET muted_until = excluded.muted_until
+            WHERE excluded.muted_until > trigger_mutes.muted_until`, now); err != nil {
+			return fmt.Errorf("saving mutes from removed triggers: %w", err)
+		}
 		if _, err := tx.Exec(`DELETE FROM triggers WHERE scanned = 2 AND pushed = 0`); err != nil {
 			return err
 		}
@@ -351,7 +363,46 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus)
 				return fmt.Errorf("recording trigger scan: %w", err)
 			}
 		}
-		return tx.Commit()
+		// A shared source has no unit on its stored row. Check the original
+		// discoveries before losing the old association on the next scan.
+		type move struct{ unit, previous, current string }
+		var moves []move
+		if report.OnMuteMove != nil {
+			seen := make(map[move]bool)
+			for _, r := range rows {
+				if r.Unit == "" || byID[r.ID].Unit != "" {
+					continue
+				}
+				kind := r.UnitKind
+				if kind == "" {
+					kind = r.Kind
+				}
+				old, ok := oldByUnit[unitKey{kind, r.Unit}]
+				unit := triggerUnitID(kind, r.Unit)
+				if !ok || old.id == r.ID || old.id == unit {
+					continue
+				}
+				change := move{unit, old.id, r.ID}
+				if seen[change] {
+					continue
+				}
+				seen[change] = true
+				var deadline int64
+				if err := tx.QueryRow("SELECT muted_until FROM triggers WHERE id = ?", r.ID).Scan(&deadline); err != nil {
+					return err
+				}
+				if deadline <= now {
+					moves = append(moves, change)
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		for _, m := range moves {
+			report.OnMuteMove(m.unit, m.previous, m.current)
+		}
+		return nil
 	})
 }
 
