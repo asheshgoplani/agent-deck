@@ -30,7 +30,7 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 		}
 	}
 	if own == nil {
-		return !scrolled && held == "", false // blank rows can hide a scrolled draft
+		return tmux.PiInputEmpty(content), false
 	}
 	if strings.Contains(own.want, "────") && tmux.PiInputHolds(content, func(rows []string) bool {
 		return squash(strings.Join(rows, "")) == own.want

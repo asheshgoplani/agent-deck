@@ -32,6 +32,29 @@ func TestPiPowerlinePromptGate(t *testing.T) {
 	}
 }
 
+func TestPiDraftBeforeRuleRefusesBeforeTyping(t *testing.T) {
+	fastInput(t)
+	const rule = "──────────────────────────────────────────"
+	for name, footer := range map[string]string{
+		"stock":     "~/project\n0.0%/1.0M (auto)",
+		"powerline": "branch | 0/1.0M (0.0%) | MCP: 2 servers enabled",
+	} {
+		for kind, top := range map[string]string{
+			"plain": rule, "scrolled": "──────────────── ↑ 3 more ────────────────",
+		} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				frame := func(body string) string {
+					return top + "\nold unsent draft\n" + rule + "\n" + body + "\n" + rule + "\n" + footer + "\n"
+				}
+				pane := &boxPane{before: frame(""), after: frame("ordinary message")}
+				if err := sendTo(pane, "pi", "ordinary message"); err == nil || len(pane.sent) != 0 {
+					t.Fatalf("sent=%q error=%v; expected refusal before typing", pane.sent, err)
+				}
+			})
+		}
+	}
+}
+
 func TestPiScrolledBlankDraftRefusesBeforeTyping(t *testing.T) {
 	fastInput(t)
 	const rule = "──────────────────────────────────────────"

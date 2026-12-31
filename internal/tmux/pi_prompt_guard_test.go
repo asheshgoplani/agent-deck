@@ -42,6 +42,8 @@ func TestPiGuardedPrompt(t *testing.T) {
 		{"legacy prompt", "response\npi> ", true},
 		{"legacy busy prompt", "esc to interrupt\npi> ", false},
 		{"draft", strings.ReplaceAll(piGuardedIdle, " >\n", " > unsent draft\n"), false},
+		{"draft before interior rule", "────────────────\nold unsent draft\n────────────────\n\n────────────────\n~/project\n0.0%/1.0M (auto)\n", false},
+		{"scroll before interior rule", "──────────────── ↑ 3 more ────────────────\nold unsent draft\n──────────────────────────────────────────\n\n──────────────────────────────────────────\n~/project\n0.0%/1.0M (auto)\n", false},
 		{"two markers are a draft", strings.ReplaceAll(piGuardedIdle, " >\n", " >❯\n"), false},
 		{"multiline draft", strings.ReplaceAll(piGuardedIdle, " >\n", " >\n unsent draft\n"), false},
 		{"stale banner", "── ⠴ Working ──\n" + piGuardedIdle, true},

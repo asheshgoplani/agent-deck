@@ -18,16 +18,8 @@ func (d *PromptDetector) hasPiPrompt(content string) bool {
 	if strings.TrimSpace(lines[len(lines)-1]) == "pi>" {
 		return true // legacy Pi prompt, before the bordered editor
 	}
-	rows, scrolled, ok := piEditorRows(content)
-	if !ok || scrolled {
-		return false // a blank visible tail can hide a scrolled draft
-	}
-	switch strings.TrimSpace(strings.Join(rows, "\n")) {
-	case "", ">", "❯":
-		return true
-	default:
-		return false
-	}
+	_, ok := PiEditorBody(content)
+	return ok && PiInputEmpty(content)
 }
 
 // piBusyPatternContent blanks complete fenced examples while preserving line
@@ -195,22 +187,55 @@ var piTitledBorder = regexp.MustCompile(`^──+ \S.* ──+$`)
 // a box that shows only a part of its text ("─── ↑ 3 more ───"). content must
 // be ANSI-stripped.
 func PiInputRows(content string) (rows []string, scrolled, ok bool) {
-	piInputBoxes(content, func(r []string, s bool) bool {
+	piInputBoxes(content, func(r []string, s bool, _ string) bool {
 		rows, scrolled, ok = r, s, true
 		return true
 	})
 	return rows, scrolled, ok
 }
 
+// PiInputEmpty reports an unscrolled, empty editor (or one extension marker).
+// A second same-width top within the editor's 12-row bound makes the empty
+// candidate ambiguous: an interior draft rule may hide text above it. Refuse
+// that frame before typing. Wider Powerline header rules are separate panels.
+// content must be ANSI-stripped.
+func PiInputEmpty(content string) bool {
+	empty, width := false, 0
+	piInputBoxes(content, func(rows []string, scrolled bool, top string) bool {
+		if len(rows) > 12 {
+			return true
+		}
+		if width == 0 {
+			if scrolled {
+				return true
+			}
+			switch strings.TrimSpace(strings.Join(rows, "\n")) {
+			case "", ">", "❯":
+				empty = true
+				width = len([]rune(strings.TrimSpace(top)))
+				return false // check for another plausible editor top
+			default:
+				return true
+			}
+		}
+		if scrolled || len([]rune(strings.TrimSpace(top))) == width {
+			empty = false
+			return true
+		}
+		return false
+	})
+	return empty
+}
+
 // PiInputHolds reports whether is accepts the rows of pi's input box. A typed
 // text can have a line that looks like a border, so every upper border counts.
 func PiInputHolds(content string, is func(rows []string) bool) bool {
-	return piInputBoxes(content, func(rows []string, _ bool) bool { return is(rows) })
+	return piInputBoxes(content, func(rows []string, _ bool, _ string) bool { return is(rows) })
 }
 
 // piInputBoxes calls yield with the rows between the last border and each
 // border above it, from the nearest on, until it returns true.
-func piInputBoxes(content string, yield func(rows []string, scrolled bool) bool) bool {
+func piInputBoxes(content string, yield func(rows []string, scrolled bool, top string) bool) bool {
 	lines := strings.Split(strings.TrimRight(content, " \n"), "\n")
 	nonBlank := 0
 	for lower := len(lines) - 1; lower > 0 && nonBlank < 16; lower-- {
@@ -225,7 +250,7 @@ func piInputBoxes(content string, yield func(rows []string, scrolled bool) bool)
 		for upper := lower - 2; upper >= 0; upper-- {
 			if isPiComposerBorder(lines[upper]) || piTitledBorder.MatchString(strings.TrimSpace(lines[upper])) {
 				found = true
-				if yield(lines[upper+1:lower], strings.ContainsAny(lines[upper]+lines[lower], "↑↓")) {
+				if yield(lines[upper+1:lower], strings.ContainsAny(lines[upper]+lines[lower], "↑↓"), lines[upper]) {
 					return true
 				}
 			}
@@ -242,13 +267,6 @@ func piInputBoxes(content string, yield func(rows []string, scrolled bool) bool)
 // the last 8 non-blank lines) and whether such a box is on screen. The
 // bottom-most box wins. content must be ANSI-stripped.
 func PiEditorBody(content string) ([]string, bool) {
-	rows, _, ok := piEditorRows(content)
-	return rows, ok
-}
-
-// piEditorRows keeps the selected borders' overflow markers: blank visible
-// rows are not proof of an empty editor while either border is scrolled.
-func piEditorRows(content string) (rows []string, scrolled, ok bool) {
 	lines := strings.Split(content, "\n")
 	end := len(lines) - 1
 	for end >= 0 && strings.TrimSpace(lines[end]) == "" {
@@ -265,9 +283,9 @@ func piEditorRows(content string) (rows []string, scrolled, ok bool) {
 		}
 		for upper := lower - 1; upper >= 0 && lower-upper-1 <= 12; upper-- {
 			if isPiComposerBorder(lines[upper]) && lower-upper-1 >= 1 {
-				return lines[upper+1 : lower], strings.ContainsAny(lines[upper]+lines[lower], "↑↓"), true
+				return lines[upper+1 : lower], true
 			}
 		}
 	}
-	return nil, false, false
+	return nil, false
 }
