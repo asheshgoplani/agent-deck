@@ -137,7 +137,15 @@ trust_level = "trusted"
 	// of losing the entire server when its sole pane exits.
 	mustRun(tmux, tmuxArgs("new-session", "-d", "-x", "120", "-y", "32", "-s", "codex", "-c", project, "sleep", "60")...)
 	mustRun(tmux, tmuxArgs("set-window-option", "-t", "codex:0", "remain-on-exit", "on")...)
-	mustRun(tmux, tmuxArgs("respawn-pane", "-k", "-t", "codex:0.0", "-c", project, codex, "--sandbox", "read-only")...)
+	// Newer Codex versions can use a shared background daemon. Keep
+	// this probe self-contained, using the supported foreground mode
+	// when advertised. The read-only tool sandbox remains enabled.
+	codexArgs := []string{codex, "--sandbox", "read-only"}
+	if strings.Contains(mustRun(codex, "--help"), "--no-daemon") {
+		codexArgs = append(codexArgs, "--no-daemon")
+	}
+	args := append([]string{"respawn-pane", "-k", "-t", "codex:0.0", "-c", project}, codexArgs...)
+	mustRun(tmux, tmuxArgs(args...)...)
 
 	// Watch the actual drawn placeholder without using the reader under
 	// test to establish readiness; otherwise a reader failure looks like
