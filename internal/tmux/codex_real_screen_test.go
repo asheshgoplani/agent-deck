@@ -60,7 +60,7 @@ func TestCodexRealScreen(t *testing.T) {
 				f.command("send-keys", "-t", realCodexPane, "Enter")
 				select {
 				case <-f.started:
-				case <-time.After(30 * time.Second):
+				case <-time.After(time.Until(f.until(30 * time.Second))):
 					t.Fatalf("fixture did not receive a Responses request\n%s", f.capture("no request"))
 				}
 				pane := f.wait("answering", func(pane string) bool {
@@ -111,28 +111,63 @@ func TestCodexRealScreen(t *testing.T) {
 					return strings.Contains(pane, lines[len(lines)-1])
 				})
 				f.checkUnsent()
-				if size.height == 32 && strings.Contains(pane, lines[0]) {
+				rows, arrow := visibleRealCodexDraft(t, pane, lines)
+				if size.height == 32 && len(rows) == len(lines) {
 					t.Fatal("expected scroll in the 32-row multiline composer")
 				}
 				input, visible := send.CodexComposerInput(f.raw(), tmux.StripANSI)
-				// Codex 0.180.0 at 120x32 draws a scrolled, ruled composer
-				// that fills the screen without the footer. The existing
-				// reader drops the final visible input row as a presumed
-				// footer and includes the up-arrow as text. Skip only this
-				// observed shape/result, leaving the pane in the log.
-				// See the full run linked in PR #3869.
-				if f.version == "codex-cli 0.180.0" && visible &&
-					strings.Contains(pane, "↑") && !strings.Contains(pane, "mock-test-model") &&
-					strings.Contains(input, "↑") && strings.HasSuffix(input, lines[len(lines)-2]) &&
-					!strings.Contains(input, lines[len(lines)-1]) {
-					t.Skipf("known scrolled composer reader mismatch (last line omitted, scroll arrow included): %q", input)
+				want := strings.Join(rows, " ")
+				if visible && input == want {
+					return
 				}
-				if !visible || !strings.Contains(input, lines[len(lines)-1]) || strings.Contains(input, "mock-test-model") {
-					t.Fatalf("scrolled multiline input = %q, visible = %v\n%s", input, visible, pane)
+				// A scrolled box without a footer can be misread: the final
+				// visible row is dropped as a presumed footer and the up-arrow
+				// is included in the text. Match the complete known wrong
+				// sequence, not a CLI version or a partial match. Other reader
+				// failures must still fail, even in this exact screen shape.
+				if visible && arrow && len(rows) > 1 && len(rows) < len(lines) &&
+					!strings.Contains(pane, "mock-test-model") {
+					wrong := rows[0] + " ↑"
+					if len(rows) > 2 {
+						wrong += " " + strings.Join(rows[1:len(rows)-1], " ")
+					}
+					if input == wrong {
+						t.Skipf("known scrolled composer reader mismatch (last line omitted, scroll arrow included): %q", input)
+					}
 				}
+				t.Fatalf("scrolled multiline input = %q, visible = %v; want %q\n%s", input, visible, want, pane)
 			})
 		})
 	}
+}
+
+// Derive the expected visible draft independently of the reader. The fixture
+// has distinct short lines, so the screen must show an exact contiguous suffix
+// in order, starting at the composer marker and ending at the last input row.
+func visibleRealCodexDraft(t *testing.T, pane string, lines []string) ([]string, bool) {
+	t.Helper()
+	var rows []string
+	arrow := false
+	for _, raw := range strings.Split(pane, "\n") {
+		row := strings.TrimSpace(raw)
+		prompt := strings.HasPrefix(row, "›")
+		row = strings.TrimSpace(strings.TrimPrefix(row, "›"))
+		hasArrow := strings.HasSuffix(row, "↑")
+		row = strings.TrimSpace(strings.TrimSuffix(row, "↑"))
+		if !strings.HasPrefix(row, "fixture line ") {
+			continue
+		}
+		if prompt != (len(rows) == 0) || (hasArrow && len(rows) != 0) {
+			t.Fatalf("unexpected multiline composer marker or scroll arrow\n%s", pane)
+		}
+		arrow = arrow || hasArrow
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 || len(rows) > len(lines) ||
+		strings.Join(rows, "\n") != strings.Join(lines[len(lines)-len(rows):], "\n") {
+		t.Fatalf("real pane does not show a contiguous suffix of the fixture\n%s", pane)
+	}
+	return rows, arrow
 }
 
 const (
@@ -147,7 +182,7 @@ type realCodexScreen struct {
 	release  func()
 	requests *atomic.Int32
 	root     string
-	version  string
+	deadline time.Time
 }
 
 func newRealCodexScreen(t *testing.T, codex, tmuxPath string, width, height int) *realCodexScreen {
@@ -156,7 +191,16 @@ func newRealCodexScreen(t *testing.T, codex, tmuxPath string, width, height int)
 	// A fresh short directory keeps the dedicated socket well below the
 	// Unix-domain socket path limit. Never target the default server, even
 	// in the package's already isolated TestMain.
-	root, err := os.MkdirTemp("", "ad-real-codex-")
+	// Use a short absolute path even on platforms with a long TMPDIR: at
+	// narrow widths the Codex footer otherwise wraps around the pane.
+	deadline := time.Now().Add(90 * time.Second)
+	if limit, ok := t.Deadline(); ok && limit.Add(-8*time.Second).Before(deadline) {
+		deadline = limit.Add(-8 * time.Second)
+	}
+	if !deadline.After(time.Now()) {
+		t.Fatal("insufficient test time left for a real Codex pane and cleanup")
+	}
+	root, err := os.MkdirTemp("/tmp", "ad-rc-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +292,12 @@ trust_level = "trusted"
 
 	// Explicit allowlist: don't inherit auth tokens, real HOME/CODEX_HOME,
 	// TMUX, shell initialization, or user MCP/config environment variables.
+	path := filepath.Dir(codex) + ":/usr/bin:/bin"
+	// npm's launcher uses /usr/bin/env node. Admit only the directory
+	// of the runtime the caller resolves, not the full caller PATH.
+	if node, err := exec.LookPath("node"); err == nil {
+		path = filepath.Dir(node) + ":" + path
+	}
 	env := []string{
 		"HOME=" + home, "CODEX_HOME=" + codexHome,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
@@ -256,23 +306,24 @@ trust_level = "trusted"
 		"XDG_STATE_HOME=" + filepath.Join(home, "state"),
 		"XDG_RUNTIME_DIR=" + filepath.Join(home, "runtime"),
 		"TMPDIR=" + filepath.Join(home, "tmp"),
-		"PATH=" + filepath.Dir(codex) + ":/usr/bin:/bin",
+		"PATH=" + path,
 		"SHELL=/bin/sh", "TERM=xterm-256color", "LANG=C.UTF-8",
 		"HTTP_PROXY=" + provider.URL, "HTTPS_PROXY=" + provider.URL,
 		"ALL_PROXY=" + provider.URL, "NO_PROXY=127.0.0.1,localhost",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 	}
-	run := func(binary string, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	run := func(limit time.Time, binary string, args ...string) (string, error) {
+		ctx, cancel := context.WithDeadline(context.Background(), limit)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir, cmd.Env = project, env
+		cmd.WaitDelay = time.Second
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	mustRun := func(binary string, args ...string) string {
 		t.Helper()
-		out, err := run(binary, args...)
+		out, err := run(earlierRealCodexDeadline(time.Now().Add(15*time.Second), deadline), binary, args...)
 		if err != nil {
 			t.Fatalf("%s %v: %v\n%s", filepath.Base(binary), args, err, out)
 		}
@@ -283,10 +334,42 @@ trust_level = "trusted"
 	tmuxArgs := func(args ...string) []string {
 		return append([]string{"-S", socket, "-f", "/dev/null"}, args...)
 	}
+	// A separate watchdog also bounds the life of the pane/server if
+	// go test itself is killed (its Cleanup functions will not run).
+	// It targets only this disposable socket and directory. When normal
+	// cleanup removes the directory the watchdog exits promptly.
+	watchdog := exec.Command("/bin/sh", "-c", `
+root=$1; tmux=$2; socket=$3; parent=$4; seconds=$5
+while [ -d "$root" ] && [ "$seconds" -gt 0 ] && kill -0 "$parent" 2>/dev/null; do
+    /bin/sleep 1
+    seconds=$((seconds - 1))
+done
+if [ -d "$root" ]; then
+    "$tmux" -S "$socket" -f /dev/null kill-server >/dev/null 2>&1 || :
+    /bin/rm -rf -- "$root"
+fi
+`, "real-codex-watchdog", root, tmuxPath, socket, strconv.Itoa(os.Getpid()), strconv.Itoa(int(time.Until(deadline)/time.Second)+4))
+	watchdog.Dir, watchdog.Env = "/tmp", env
+	if err := watchdog.Start(); err != nil {
+		t.Fatalf("start disposable pane watchdog: %v", err)
+	}
+	watchdogDone := make(chan struct{})
+	go func() { _ = watchdog.Wait(); close(watchdogDone) }()
+	t.Cleanup(func() {
+		_ = os.RemoveAll(root)
+		select {
+		case <-watchdogDone:
+		case <-time.After(2 * time.Second):
+			_ = watchdog.Process.Kill()
+			t.Error("disposable pane watchdog did not exit after cleanup")
+		}
+	})
 	t.Cleanup(func() {
 		// The path is unique to this test, even if new-session fails.
-		_, _ = run(tmuxPath, tmuxArgs("kill-server")...)
+		_, _ = run(time.Now().Add(3*time.Second), tmuxPath, tmuxArgs("kill-server")...)
 	})
+	// No controlling terminal is needed by the test runner: the detached
+	// tmux server creates the PTY for the Codex pane.
 	// Start a disposable placeholder so remain-on-exit is configured before
 	// Codex is launched. Preserve an early CLI failure for diagnosis instead
 	// of losing the entire server when its sole pane exits.
@@ -302,7 +385,7 @@ trust_level = "trusted"
 	args := append([]string{"respawn-pane", "-k", "-t", "codex:0.0", "-c", project}, codexArgs...)
 	mustRun(tmuxPath, tmuxArgs(args...)...)
 
-	f := &realCodexScreen{t: t, root: root, version: version, started: started, release: release, requests: &requests,
+	f := &realCodexScreen{t: t, root: root, deadline: deadline, started: started, release: release, requests: &requests,
 		command: func(args ...string) string { return mustRun(tmuxPath, tmuxArgs(args...)...) }}
 	f.wait("initial empty composer", func(pane string) bool {
 		return strings.Contains(pane, "› Ask Codex to do anything") && strings.Contains(pane, "mock-test-model")
@@ -312,6 +395,17 @@ trust_level = "trusted"
 		t.Fatalf("unexpected pane size %s", size)
 	}
 	return f
+}
+
+func earlierRealCodexDeadline(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (f *realCodexScreen) until(maximum time.Duration) time.Time {
+	return earlierRealCodexDeadline(time.Now().Add(maximum), f.deadline)
 }
 
 func (f *realCodexScreen) capture(state string) string {
@@ -328,7 +422,7 @@ func (f *realCodexScreen) raw() string {
 // Observe drawn text independently of the production reader used below.
 func (f *realCodexScreen) wait(state string, ready func(string) bool) string {
 	f.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := f.until(30 * time.Second)
 	for {
 		pane := f.command("capture-pane", "-p", "-t", realCodexPane)
 		if strings.TrimSpace(f.command("display-message", "-p", "-t", realCodexPane, "#{pane_dead}")) == "1" {
@@ -341,7 +435,7 @@ func (f *realCodexScreen) wait(state string, ready func(string) bool) string {
 		if time.Now().After(deadline) {
 			f.t.Fatalf("Codex did not draw %s\n%s", state, pane)
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 	}
 }
 
