@@ -132,7 +132,12 @@ trust_level = "trusted"
 		// The path is unique to this test, even if new-session fails.
 		_, _ = run(tmux, tmuxArgs("kill-server")...)
 	})
-	mustRun(tmux, tmuxArgs("new-session", "-d", "-x", "120", "-y", "32", "-s", "codex", "-c", project, codex, "--sandbox", "read-only")...)
+	// Start a disposable placeholder so remain-on-exit is configured before
+	// Codex is launched. Preserve an early CLI failure for diagnosis instead
+	// of losing the entire server when its sole pane exits.
+	mustRun(tmux, tmuxArgs("new-session", "-d", "-x", "120", "-y", "32", "-s", "codex", "-c", project, "sleep", "60")...)
+	mustRun(tmux, tmuxArgs("set-window-option", "-t", "codex:0", "remain-on-exit", "on")...)
+	mustRun(tmux, tmuxArgs("respawn-pane", "-k", "-t", "codex:0.0", "-c", project, codex, "--sandbox", "read-only")...)
 
 	// Watch the actual drawn placeholder without using the reader under
 	// test to establish readiness; otherwise a reader failure looks like
@@ -141,6 +146,9 @@ trust_level = "trusted"
 	var pane string
 	for {
 		pane = mustRun(tmux, tmuxArgs("capture-pane", "-p", "-t", "codex:0.0")...)
+		if dead := strings.TrimSpace(mustRun(tmux, tmuxArgs("display-message", "-p", "-t", "codex:0.0", "#{pane_dead}")...)); dead == "1" {
+			t.Fatalf("Codex exited before drawing its composer\n%s", pane)
+		}
 		if strings.Contains(pane, "› Ask Codex to do anything") && strings.Contains(pane, "mock-test-model") {
 			break
 		}
