@@ -129,46 +129,7 @@ func (w *chunkCapture) firstChunk() string {
 // writes. Sent together, tmux reads ESC b as Alt+B and the editor never sees
 // the Escape (#3752).
 func TestSessionInputRouterLoneEscapeIsNotGluedToNextKey(t *testing.T) {
-	readFile, writeFile, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer readFile.Close()
-	defer writeFile.Close()
-
-	router := NewSessionInputRouter(readFile)
-	child := &chunkCapture{connectingCapture: newConnectingCapture()}
-	router.Activate(child, terminalCellRect{Width: 80, Height: 24}, 0)
-	defer router.Deactivate()
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	defer func() {
-		close(stop)
-		<-done
-	}()
-	go func() {
-		defer close(done)
-		buf := make([]byte, 32)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			_, _ = router.Read(buf)
-		}
-	}()
-
-	if _, err := io.WriteString(writeFile, "\x1b"); err != nil {
-		t.Fatal(err)
-	}
-	// A fast typist's next key, well after a terminal would have sent the
-	// rest of a sequence.
-	time.Sleep(30 * time.Millisecond)
-	if _, err := io.WriteString(writeFile, "b"); err != nil {
-		t.Fatal(err)
-	}
-	awaitConnectingBytes(t, child.connectingCapture, "\x1bb")
+	child := routeAfterEscapeWindow(t, "b")
 	if got := child.firstChunk(); got != "\x1b" {
 		t.Fatalf("first write to the pane = %q, want a standalone Escape %q", got, "\x1b")
 	}

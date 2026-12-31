@@ -11,34 +11,7 @@ import (
 func TestSessionInputRouterDelayedSequence(t *testing.T) {
 	for name, tail := range map[string]string{"arrow": "[A", "ss3": "OC", "modified": "[1;5D", "paste": "[200~text\x1b[201~"} {
 		t.Run(name, func(t *testing.T) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.Close()
-			next := NewSessionInputRouter(r)
-			child := &chunkCapture{connectingCapture: newConnectingCapture()}
-			next.Activate(child, terminalCellRect{Width: 80, Height: 24}, 0)
-			defer next.Deactivate()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				var b [32]byte
-				for {
-					if _, err := next.Read(b[:]); err != nil {
-						return
-					}
-				}
-			}()
-			defer func() { _ = w.Close(); <-done }()
-			if _, err = io.WriteString(w, "\x1b"); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(25 * time.Millisecond)
-			if _, err = io.WriteString(w, tail); err != nil {
-				t.Fatal(err)
-			}
-			awaitConnectingBytes(t, child.connectingCapture, "\x1b"+tail)
+			child := routeAfterEscapeWindow(t, tail)
 			if got := child.firstChunk(); got == "\x1b" {
 				t.Fatalf("split %q after Escape", tail)
 			}
@@ -76,37 +49,49 @@ func TestSessionInputRouterEscapeBeforeInstall(t *testing.T) {
 func TestSessionInputRouterDelayedPrefix(t *testing.T) {
 	for _, tail := range []string{"O", "["} {
 		t.Run(tail, func(t *testing.T) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.Close()
-			next := NewSessionInputRouter(r)
-			child := &chunkCapture{connectingCapture: newConnectingCapture()}
-			next.Activate(child, terminalCellRect{Width: 80, Height: 24}, 0)
-			defer next.Deactivate()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				var b [32]byte
-				for {
-					if _, err := next.Read(b[:]); err != nil {
-						return
-					}
-				}
-			}()
-			defer func() { _ = w.Close(); <-done }()
-			if _, err = io.WriteString(w, "\x1b"); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(25 * time.Millisecond)
-			if _, err = io.WriteString(w, tail); err != nil {
-				t.Fatal(err)
-			}
-			awaitConnectingBytes(t, child.connectingCapture, "\x1b"+tail)
+			child := routeAfterEscapeWindow(t, tail)
 			if got := child.firstChunk(); got != "\x1b" {
 				t.Fatalf("Escape merged with %q", tail)
 			}
 		})
 	}
+}
+
+// Supply the next bytes during the continuation poll, after the Alt chord
+// window. Sleeping in the writer can miss either boundary under load.
+func routeAfterEscapeWindow(t *testing.T, tail string) *chunkCapture {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	next := NewSessionInputRouter(r)
+	child := &chunkCapture{connectingCapture: newConnectingCapture()}
+	next.Activate(child, terminalCellRect{Width: 80, Height: 24}, 0)
+	defer next.Deactivate()
+	if _, err = io.WriteString(w, "\x1b"); err != nil {
+		t.Fatal(err)
+	}
+	sent := false
+	poll := func(fd int, wait time.Duration) bool {
+		if !sent && wait == 50*time.Millisecond-embeddedLoneEscapeWait {
+			sent = true
+			if _, err := io.WriteString(w, tail); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pollFdReady(fd, wait)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for child.snapshot() != "\x1b"+tail && time.Now().Before(deadline) {
+		if _, err := next.readWithPoll(make([]byte, 32), poll); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !sent || child.snapshot() != "\x1b"+tail {
+		t.Fatalf("expected delayed %q, got %q", tail, child.snapshot())
+	}
+	return child
 }

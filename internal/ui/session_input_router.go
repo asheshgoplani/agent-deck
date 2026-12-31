@@ -72,6 +72,7 @@ type SessionInputRouter struct {
 	barrier          *sessionInputBarrier
 	queue            *sessionInputQueue
 	failed           chan struct{}
+	pollQueue        *sessionInputQueue
 	reading          bool // raw fd read/poll is outside mu
 	discardUntilIdle bool
 	discardPaste     bool
@@ -112,6 +113,11 @@ func (r *SessionInputRouter) BeginConnectingWithHotkeys(parent context.Context, 
 	r.mu.Lock()
 	r.deactivateLocked()
 	r.queue = q
+	// A dashboard poll can span an attach. Bind it to the first session
+	// only, so a subsequent switch still discards that generation's byte.
+	if r.reading && r.pollQueue == nil {
+		r.pollQueue = q
+	}
 	r.child = q
 	r.active = true
 	r.rect = rect
@@ -276,6 +282,10 @@ func (r *SessionInputRouter) UpdateRect(rect terminalCellRect) {
 }
 
 func (r *SessionInputRouter) Read(p []byte) (int, error) {
+	return r.readWithPoll(p, pollFdReady)
+}
+
+func (r *SessionInputRouter) readWithPoll(p []byte, poll func(int, time.Duration) bool) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -323,16 +333,17 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		// Reading one byte costs syscalls, but avoids prefetching bytes whose
 		// destination Home has not decided, and preserves FD readiness.
 		const readSize = 1
-		readQueue := r.queue
+		r.pollQueue = r.queue
 		r.reading = true
 		r.mu.Unlock()
 
 		// Yield to cancelreader periodically: its cancellation pipe cannot
 		// interrupt our internal receipt waits or a second raw read. An empty
 		// read retains all parser state and lets its next Read observe Cancel.
-		if runtime.GOOS != "windows" && !pollFdReady(int(r.File.Fd()), 25*time.Millisecond) {
+		if runtime.GOOS != "windows" && !poll(int(r.File.Fd()), 25*time.Millisecond) {
 			r.mu.Lock()
 			r.reading = false
+			r.pollQueue = nil
 			r.discardBufferedTailLocked()
 			// Idle on the dashboard: release a held escape string whose
 			// window has passed, typed with Option-as-Meta (#2974).
@@ -355,6 +366,8 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		n, err := r.File.Read(buf)
 		r.mu.Lock()
 		r.reading = false
+		readQueue := r.pollQueue
+		r.pollQueue = nil
 		if readQueue != nil && readQueue == r.queue && r.pauseFailedInputLocked(buf[:n]) {
 			// Failure can arrive during poll/Read without changing generation.
 			// Do not let a completed control/mouse token bypass the writer.
@@ -415,7 +428,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			if standaloneEscape && !pollFdReady(int(r.File.Fd()), 50*time.Millisecond) {
+			if standaloneEscape && !poll(int(r.File.Fd()), 50*time.Millisecond) {
 				r.mu.Lock()
 				var translated []byte
 				if r.dashboardEscape {
@@ -487,7 +500,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		fd := int(r.File.Fd())
 		remaining := 50 * time.Millisecond
 		if loneEscape {
-			if pollFdReady(fd, embeddedLoneEscapeWait) {
+			if poll(fd, embeddedLoneEscapeWait) {
 				continue
 			}
 			remaining -= embeddedLoneEscapeWait
@@ -497,7 +510,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			}
 			r.mu.Unlock()
 		}
-		if !pollFdReady(fd, remaining) {
+		if !poll(fd, remaining) {
 			r.mu.Lock()
 			if r.queue != readQueue {
 				r.mu.Unlock()
@@ -595,6 +608,7 @@ func (r *SessionInputRouter) routeToQueueLocked(final bool) ([]byte, error) {
 	if final {
 		r.delayedEscape = false
 	}
+	pasting := r.inPaste
 	dashboard, child := r.routeEmbeddedLocked(final)
 	if !r.active || len(child) == 0 {
 		return dashboard, nil
@@ -608,7 +622,7 @@ func (r *SessionInputRouter) routeToQueueLocked(final bool) ([]byte, error) {
 		}
 		child = child[1:]
 	}
-	_, err := r.queue.Write(child)
+	_, err := r.queue.enqueue(child, !pasting && standaloneEscapeChunk(child))
 	return dashboard, err
 }
 
@@ -928,7 +942,7 @@ type sessionInputQueue struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	mu         sync.Mutex
-	chunks     [][]byte
+	chunks     []sessionInputChunk
 	bytes      int
 	installed  bool
 	wake       chan struct{}
@@ -940,7 +954,16 @@ func newSessionInputQueue(parent context.Context, generation uint64) *sessionInp
 	return &sessionInputQueue{generation: generation, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
 }
 
+type sessionInputChunk struct {
+	data   []byte
+	escape bool
+}
+
 func (q *sessionInputQueue) Write(p []byte) (int, error) {
+	return q.enqueue(p, standaloneEscapeChunk(p))
+}
+
+func (q *sessionInputQueue) enqueue(p []byte, escape bool) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.ctx.Err() != nil {
@@ -952,10 +975,10 @@ func (q *sessionInputQueue) Write(p []byte) (int, error) {
 	}
 	// Coalesce the byte-at-a-time raw reader's pending input into bounded
 	// chunks. A chunk in flight has already left this slice and is immutable.
-	if last := len(q.chunks) - 1; last >= 0 && !standaloneEscapeChunk(p) && !standaloneEscapeChunk(q.chunks[last]) && len(q.chunks[last])+len(p) <= 4096 {
-		q.chunks[last] = append(q.chunks[last], p...)
+	if last := len(q.chunks) - 1; last >= 0 && !escape && !q.chunks[last].escape && len(q.chunks[last].data)+len(p) <= 4096 {
+		q.chunks[last].data = append(q.chunks[last].data, p...)
 	} else {
-		q.chunks = append(q.chunks, append([]byte(nil), p...))
+		q.chunks = append(q.chunks, sessionInputChunk{data: append([]byte(nil), p...), escape: escape})
 	}
 	q.bytes += len(p)
 	select {
@@ -1019,9 +1042,8 @@ func (q *sessionInputQueue) drain(w io.Writer) {
 				q.mu.Unlock()
 				break
 			}
-			p := q.chunks[0]
-			escape := standaloneEscapeChunk(p)
-			q.chunks[0] = nil
+			p, escape := q.chunks[0].data, q.chunks[0].escape
+			q.chunks[0] = sessionInputChunk{}
 			q.chunks = q.chunks[1:]
 			q.mu.Unlock()
 			// Only this goroutine writes. Connecting bytes cannot be
