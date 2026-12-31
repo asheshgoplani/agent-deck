@@ -101,3 +101,36 @@ func TestSessionInputRouterPlainTextIsNotHeld(t *testing.T) {
 		t.Fatal("routing complete input blocked")
 	}
 }
+
+// chunkCapture records each write the pane receives, so a test can tell a
+// standalone Escape from one glued to the next key in the same write.
+type chunkCapture struct {
+	*connectingCapture
+	chunks []string
+}
+
+func (w *chunkCapture) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.chunks = append(w.chunks, string(p))
+	w.mu.Unlock()
+	return w.connectingCapture.Write(p)
+}
+
+func (w *chunkCapture) firstChunk() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.chunks) == 0 {
+		return ""
+	}
+	return w.chunks[0]
+}
+
+// Escape then a vim motion typed right after it must reach the pane as two
+// writes. Sent together, tmux reads ESC b as Alt+B and the editor never sees
+// the Escape (#3752).
+func TestSessionInputRouterLoneEscapeIsNotGluedToNextKey(t *testing.T) {
+	child := routeAfterEscapeWindow(t, "b")
+	if got := child.firstChunk(); got != "\x1b" {
+		t.Fatalf("first write to the pane = %q, want a standalone Escape %q", got, "\x1b")
+	}
+}

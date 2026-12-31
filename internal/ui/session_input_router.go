@@ -61,6 +61,7 @@ type SessionInputRouter struct {
 	handoffAccepted bool
 	pending         []byte
 	rawBuf          []byte
+	delayedEscape   bool
 	inPaste         bool
 
 	// Dashboard reads stop at a complete event. A matching Home.Update must
@@ -71,6 +72,7 @@ type SessionInputRouter struct {
 	barrier          *sessionInputBarrier
 	queue            *sessionInputQueue
 	failed           chan struct{}
+	pollQueue        *sessionInputQueue
 	reading          bool // raw fd read/poll is outside mu
 	discardUntilIdle bool
 	discardPaste     bool
@@ -111,6 +113,11 @@ func (r *SessionInputRouter) BeginConnectingWithHotkeys(parent context.Context, 
 	r.mu.Lock()
 	r.deactivateLocked()
 	r.queue = q
+	// A dashboard poll can span an attach. Bind it to the first session
+	// only, so a subsequent switch still discards that generation's byte.
+	if r.reading && r.pollQueue == nil {
+		r.pollQueue = q
+	}
 	r.child = q
 	r.active = true
 	r.rect = rect
@@ -264,6 +271,7 @@ func (r *SessionInputRouter) deactivateLocked() {
 	r.switchByte = 0
 	r.handoffByte = 0
 	r.rawBuf = r.rawBuf[:0]
+	r.delayedEscape = false
 	r.inPaste = false
 }
 
@@ -274,6 +282,10 @@ func (r *SessionInputRouter) UpdateRect(rect terminalCellRect) {
 }
 
 func (r *SessionInputRouter) Read(p []byte) (int, error) {
+	return r.readWithPoll(p, pollFdReady)
+}
+
+func (r *SessionInputRouter) readWithPoll(p []byte, poll func(int, time.Duration) bool) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -321,16 +333,17 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		// Reading one byte costs syscalls, but avoids prefetching bytes whose
 		// destination Home has not decided, and preserves FD readiness.
 		const readSize = 1
-		readQueue := r.queue
+		r.pollQueue = r.queue
 		r.reading = true
 		r.mu.Unlock()
 
 		// Yield to cancelreader periodically: its cancellation pipe cannot
 		// interrupt our internal receipt waits or a second raw read. An empty
 		// read retains all parser state and lets its next Read observe Cancel.
-		if runtime.GOOS != "windows" && !pollFdReady(int(r.File.Fd()), 25*time.Millisecond) {
+		if runtime.GOOS != "windows" && !poll(int(r.File.Fd()), 25*time.Millisecond) {
 			r.mu.Lock()
 			r.reading = false
+			r.pollQueue = nil
 			r.discardBufferedTailLocked()
 			// Idle on the dashboard: release a held escape string whose
 			// window has passed, typed with Option-as-Meta (#2974).
@@ -353,6 +366,8 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		n, err := r.File.Read(buf)
 		r.mu.Lock()
 		r.reading = false
+		readQueue := r.pollQueue
+		r.pollQueue = nil
 		if readQueue != nil && readQueue == r.queue && r.pauseFailedInputLocked(buf[:n]) {
 			// Failure can arrive during poll/Read without changing generation.
 			// Do not let a completed control/mouse token bypass the writer.
@@ -413,7 +428,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			if standaloneEscape && !pollFdReady(int(r.File.Fd()), 50*time.Millisecond) {
+			if standaloneEscape && !poll(int(r.File.Fd()), 50*time.Millisecond) {
 				r.mu.Lock()
 				var translated []byte
 				if r.dashboardEscape {
@@ -430,6 +445,18 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 				return copied, nil
 			}
 			continue
+		}
+		// Once the short window expires, ordinary text is a new key.
+		// Keep sequence introducers with ESC for the normal parser.
+		if r.delayedEscape && n > 0 {
+			r.delayedEscape = len(r.rawBuf) == 1 && n == 1 && (buf[0] == '[' || buf[0] == 'O')
+			if len(r.rawBuf) == 1 && r.rawBuf[0] == 0x1b && buf[0] != '[' && buf[0] != 'O' && buf[0] != 0x1b {
+				if _, e := r.routeToQueueLocked(true); e != nil {
+					r.failed = make(chan struct{})
+					r.mu.Unlock()
+					continue
+				}
+			}
 		}
 		r.rawBuf = append(r.rawBuf, buf[:n]...)
 		if len(r.rawBuf) > maxConnectingInputBytes && r.queue != nil {
@@ -459,6 +486,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			return copied, nil
 		}
 		partial := !r.inPaste && isIncompleteKeySequence(r.rawBuf)
+		loneEscape := partial && len(r.rawBuf) == 1
 		r.mu.Unlock()
 		if routeErr != nil {
 			return 0, routeErr
@@ -466,8 +494,28 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if partial && !pollFdReady(int(r.File.Fd()), 50*time.Millisecond) {
+		if !partial {
+			continue
+		}
+		fd := int(r.File.Fd())
+		remaining := 50 * time.Millisecond
+		if loneEscape {
+			if poll(fd, embeddedLoneEscapeWait) {
+				continue
+			}
+			remaining -= embeddedLoneEscapeWait
 			r.mu.Lock()
+			if r.queue == readQueue {
+				r.delayedEscape = true
+			}
+			r.mu.Unlock()
+		}
+		if !poll(fd, remaining) {
+			r.mu.Lock()
+			if r.queue != readQueue {
+				r.mu.Unlock()
+				continue
+			}
 			toDashboard, routeErr = r.routeToQueueLocked(true)
 			if routeErr != nil && r.queue != nil {
 				r.failed = make(chan struct{})
@@ -555,6 +603,12 @@ func completeDashboardRunes(p []byte) bool {
 // A cancellation token may deactivate the generation during parsing; in that
 // case its unsent prefix is deliberately discarded with the remaining queue.
 func (r *SessionInputRouter) routeToQueueLocked(final bool) ([]byte, error) {
+	// A delayed prefix with no final byte is two ordinary keys.
+	split := final && r.delayedEscape && (bytes.Equal(r.rawBuf, []byte("\x1bO")) || bytes.Equal(r.rawBuf, []byte("\x1b[")))
+	if final {
+		r.delayedEscape = false
+	}
+	pasting := r.inPaste
 	dashboard, child := r.routeEmbeddedLocked(final)
 	if !r.active || len(child) == 0 {
 		return dashboard, nil
@@ -562,7 +616,13 @@ func (r *SessionInputRouter) routeToQueueLocked(final bool) ([]byte, error) {
 	if r.queue == nil {
 		return dashboard, errors.New("embedded input has no generation writer")
 	}
-	_, err := r.queue.Write(child)
+	if split && len(child) == 2 && child[0] == 0x1b {
+		if _, err := r.queue.Write(child[:1]); err != nil {
+			return dashboard, err
+		}
+		child = child[1:]
+	}
+	_, err := r.queue.enqueue(child, !pasting && standaloneEscapeChunk(child))
 	return dashboard, err
 }
 
@@ -779,6 +839,10 @@ func couldBeSidebarTogglePrefix(data []byte) bool {
 	return false
 }
 
+// Distinguish a fast Alt chord from Escape followed by ordinary text.
+// Structured keys keep the full 50 ms continuation window.
+const embeddedLoneEscapeWait = 10 * time.Millisecond
+
 // maxHeldCSIBytes bounds how long an unterminated CSI may wait for its final
 // byte; anything longer is not a key and is forwarded as-is.
 const maxHeldCSIBytes = 32
@@ -878,7 +942,7 @@ type sessionInputQueue struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	mu         sync.Mutex
-	chunks     [][]byte
+	chunks     []sessionInputChunk
 	bytes      int
 	installed  bool
 	wake       chan struct{}
@@ -890,7 +954,16 @@ func newSessionInputQueue(parent context.Context, generation uint64) *sessionInp
 	return &sessionInputQueue{generation: generation, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
 }
 
+type sessionInputChunk struct {
+	data   []byte
+	escape bool
+}
+
 func (q *sessionInputQueue) Write(p []byte) (int, error) {
+	return q.enqueue(p, standaloneEscapeChunk(p))
+}
+
+func (q *sessionInputQueue) enqueue(p []byte, escape bool) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.ctx.Err() != nil {
@@ -902,10 +975,10 @@ func (q *sessionInputQueue) Write(p []byte) (int, error) {
 	}
 	// Coalesce the byte-at-a-time raw reader's pending input into bounded
 	// chunks. A chunk in flight has already left this slice and is immutable.
-	if last := len(q.chunks) - 1; last >= 0 && len(q.chunks[last])+len(p) <= 4096 {
-		q.chunks[last] = append(q.chunks[last], p...)
+	if last := len(q.chunks) - 1; last >= 0 && !escape && !q.chunks[last].escape && len(q.chunks[last].data)+len(p) <= 4096 {
+		q.chunks[last].data = append(q.chunks[last].data, p...)
 	} else {
-		q.chunks = append(q.chunks, append([]byte(nil), p...))
+		q.chunks = append(q.chunks, sessionInputChunk{data: append([]byte(nil), p...), escape: escape})
 	}
 	q.bytes += len(p)
 	select {
@@ -954,6 +1027,8 @@ func (q *sessionInputQueue) result() error {
 	return q.err
 }
 
+func standaloneEscapeChunk(p []byte) bool { return len(p) == 1 && p[0] == 0x1b }
+
 func (q *sessionInputQueue) drain(w io.Writer) {
 	for {
 		select {
@@ -967,8 +1042,8 @@ func (q *sessionInputQueue) drain(w io.Writer) {
 				q.mu.Unlock()
 				break
 			}
-			p := q.chunks[0]
-			q.chunks[0] = nil
+			p, escape := q.chunks[0].data, q.chunks[0].escape
+			q.chunks[0] = sessionInputChunk{}
 			q.chunks = q.chunks[1:]
 			q.mu.Unlock()
 			// Only this goroutine writes. Connecting bytes cannot be
@@ -993,6 +1068,15 @@ func (q *sessionInputQueue) drain(w io.Writer) {
 				}
 				q.mu.Unlock()
 				p = p[n:]
+			}
+			// Different writes alone can still arrive together in the PTY.
+			// Allow tmux's 10 ms escape timer to expire before the next key.
+			if escape {
+				select {
+				case <-q.ctx.Done():
+					return
+				case <-time.After(15 * time.Millisecond):
+				}
 			}
 		}
 	}
