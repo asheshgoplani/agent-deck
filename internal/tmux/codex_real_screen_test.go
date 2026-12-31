@@ -339,6 +339,7 @@ trust_level = "trusted"
 	// It targets only this disposable socket and directory. When normal
 	// cleanup removes the directory the watchdog exits promptly.
 	watchdog := exec.Command("/bin/sh", "-c", `
+trap '' HUP INT TERM
 root=$1; tmux=$2; socket=$3; parent=$4; seconds=$5
 while [ -d "$root" ] && [ "$seconds" -gt 0 ] && kill -0 "$parent" 2>/dev/null; do
     /bin/sleep 1
