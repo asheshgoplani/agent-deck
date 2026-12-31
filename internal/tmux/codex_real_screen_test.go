@@ -1,7 +1,8 @@
-package tmux
+package tmux_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,8 +12,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // TestCodexRealScreen is intentionally opt-in: it runs an actual Codex
@@ -31,10 +37,103 @@ func TestCodexRealScreen(t *testing.T) {
 	if err != nil {
 		t.Skip("codex is not installed")
 	}
-	tmux, err := exec.LookPath("tmux")
+	tmuxPath, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Skip("tmux is not installed")
 	}
+
+	for _, size := range []struct{ width, height int }{{120, 32}, {60, 32}, {120, 50}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			t.Run("empty", func(t *testing.T) {
+				f := newRealCodexScreen(t, codex, tmuxPath, size.width, size.height)
+				pane := f.capture("empty composer")
+				if !tmux.CodexPaneAtComposer(pane) {
+					t.Fatal("empty real Codex composer was not recognized")
+				}
+			})
+			t.Run("answering", func(t *testing.T) {
+				f := newRealCodexScreen(t, codex, tmuxPath, size.width, size.height)
+				f.typeText("Reply with OK only.")
+				f.wait("typed question", func(pane string) bool { return strings.Contains(pane, "› Reply with OK only.") })
+				f.command("send-keys", "-t", realCodexPane, "Enter")
+				select {
+				case <-f.started:
+				case <-time.After(30 * time.Second):
+					t.Fatalf("fixture did not receive a Responses request\n%s", f.capture("no request"))
+				}
+				pane := f.wait("answering", func(pane string) bool {
+					return strings.Contains(strings.ToLower(pane), "esc to interrupt")
+				})
+				if tmux.NewPromptDetector("codex").HasPrompt(pane) {
+					t.Error("answering real Codex pane was recognized as ready")
+				}
+				f.release()
+				f.wait("answer completed", func(pane string) bool {
+					return strings.Contains(pane, realCodexReply) && strings.Contains(pane, "› Ask Codex to do anything") &&
+						!strings.Contains(strings.ToLower(pane), "esc to interrupt")
+				})
+			})
+			t.Run("short draft", func(t *testing.T) {
+				f := newRealCodexScreen(t, codex, tmuxPath, size.width, size.height)
+				const draft = "short fixture draft"
+				f.typeText(draft)
+				f.wait("short unsent draft", func(pane string) bool { return strings.Contains(pane, "› "+draft) })
+				f.checkUnsent()
+				input, visible := send.CodexComposerInput(f.raw(), tmux.StripANSI)
+				if !visible || input != draft {
+					t.Fatalf("short input = %q, visible = %v; want %q", input, visible, draft)
+				}
+			})
+			t.Run("long paste", func(t *testing.T) {
+				f := newRealCodexScreen(t, codex, tmuxPath, size.width, size.height)
+				const length = 4096
+				marker := fmt.Sprintf("[Pasted Content %d chars]", length)
+				f.paste(strings.Repeat("x", length))
+				f.wait("long unsent paste", func(pane string) bool { return strings.Contains(pane, marker) })
+				f.checkUnsent()
+				input, visible := send.CodexComposerInput(f.raw(), tmux.StripANSI)
+				if !visible || input != marker {
+					t.Fatalf("long paste input = %q, visible = %v; want %q", input, visible, marker)
+				}
+			})
+			t.Run("multiline draft", func(t *testing.T) {
+				f := newRealCodexScreen(t, codex, tmuxPath, size.width, size.height)
+				var lines []string
+				for i := 1; i <= 30; i++ {
+					lines = append(lines, fmt.Sprintf("fixture line %02d", i))
+				}
+				// Below the large-paste threshold, so this is real multiline input,
+				// not a collapsed paste label. No Enter is ever sent.
+				f.paste(strings.Join(lines, "\n"))
+				pane := f.wait("scrolled multiline draft", func(pane string) bool {
+					return strings.Contains(pane, lines[len(lines)-1]) && !strings.Contains(pane, lines[0])
+				})
+				f.checkUnsent()
+				input, visible := send.CodexComposerInput(f.raw(), tmux.StripANSI)
+				if !visible || !strings.Contains(input, lines[len(lines)-1]) || strings.Contains(input, "mock-test-model") {
+					t.Fatalf("scrolled multiline input = %q, visible = %v\n%s", input, visible, pane)
+				}
+			})
+		})
+	}
+}
+
+const (
+	realCodexPane  = "codex:0.0"
+	realCodexReply = "OK (local fixture)"
+)
+
+type realCodexScreen struct {
+	t        *testing.T
+	command  func(...string) string
+	started  chan struct{}
+	release  func()
+	requests *atomic.Int32
+	root     string
+}
+
+func newRealCodexScreen(t *testing.T, codex, tmuxPath string, width, height int) *realCodexScreen {
+	t.Helper()
 
 	// A fresh short directory keeps the dedicated socket well below the
 	// Unix-domain socket path limit. Never target the default server, even
@@ -55,6 +154,10 @@ func TestCodexRealScreen(t *testing.T) {
 	// Only the local test endpoints are served. Proxy settings on the child
 	// below also direct any unexpected external HTTP traffic here, where it
 	// is rejected rather than forwarded.
+	var requests atomic.Int32
+	started, released := make(chan struct{}), make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(released) }) }
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.IsAbs() || r.Method == http.MethodConnect {
 			http.Error(w, "external requests disabled", http.StatusForbidden)
@@ -64,11 +167,44 @@ func TestCodexRealScreen(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"mock-test-model","object":"model"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/responses":
+			n := requests.Add(1)
+			// Only synthetic input is sent. Drain it with a bounded limit.
+			if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 2<<20)); err != nil {
+				http.Error(w, "fixture request too large", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			id, msgID := fmt.Sprintf("resp_fixture_%d", n), fmt.Sprintf("msg_fixture_%d", n)
+			event := func(kind string, fields map[string]any) {
+				fields["type"] = kind
+				body, _ := json.Marshal(fields)
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, body)
+				w.(http.Flusher).Flush()
+			}
+			event("response.created", map[string]any{"response": map[string]any{"id": id}})
+			event("response.output_item.added", map[string]any{"item": map[string]any{
+				"type": "message", "id": msgID, "role": "assistant", "content": []any{},
+			}})
+			startOnce.Do(func() { close(started) })
+			// Keep the stream open until the test has captured the busy pane.
+			select {
+			case <-released:
+			case <-r.Context().Done():
+				return
+			}
+			event("response.output_text.delta", map[string]any{"delta": realCodexReply, "item_id": msgID, "output_index": 0, "content_index": 0})
+			event("response.output_item.done", map[string]any{"item": map[string]any{
+				"type": "message", "id": msgID, "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": realCodexReply}},
+			}})
+			event("response.completed", map[string]any{"response": map[string]any{
+				"id": id, "usage": map[string]int{"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+			}})
 		default:
 			http.Error(w, "unexpected fixture request", http.StatusNotImplemented)
 		}
 	}))
-	t.Cleanup(provider.Close)
+	t.Cleanup(func() { release(); provider.Close() })
 
 	config := fmt.Sprintf(`model = "mock-test-model"
 model_provider = "mock-local"
@@ -109,7 +245,7 @@ trust_level = "trusted"
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 	}
 	run := func(binary string, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir, cmd.Env = project, env
@@ -124,19 +260,19 @@ trust_level = "trusted"
 		}
 		return out
 	}
-	t.Logf("Codex: %s; tmux: %s", strings.TrimSpace(mustRun(codex, "--version")), strings.TrimSpace(mustRun(tmux, "-V")))
+	t.Logf("Codex: %s; tmux: %s", strings.TrimSpace(mustRun(codex, "--version")), strings.TrimSpace(mustRun(tmuxPath, "-V")))
 	tmuxArgs := func(args ...string) []string {
 		return append([]string{"-S", socket, "-f", "/dev/null"}, args...)
 	}
 	t.Cleanup(func() {
 		// The path is unique to this test, even if new-session fails.
-		_, _ = run(tmux, tmuxArgs("kill-server")...)
+		_, _ = run(tmuxPath, tmuxArgs("kill-server")...)
 	})
 	// Start a disposable placeholder so remain-on-exit is configured before
 	// Codex is launched. Preserve an early CLI failure for diagnosis instead
 	// of losing the entire server when its sole pane exits.
-	mustRun(tmux, tmuxArgs("new-session", "-d", "-x", "120", "-y", "32", "-s", "codex", "-c", project, "sleep", "60")...)
-	mustRun(tmux, tmuxArgs("set-window-option", "-t", "codex:0", "remain-on-exit", "on")...)
+	mustRun(tmuxPath, tmuxArgs("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", "codex", "-c", project, "sleep", "60")...)
+	mustRun(tmuxPath, tmuxArgs("set-window-option", "-t", "codex:0", "remain-on-exit", "on")...)
 	// Newer Codex versions can use a shared background daemon. Keep
 	// this probe self-contained, using the supported foreground mode
 	// when advertised. The read-only tool sandbox remains enabled.
@@ -145,32 +281,68 @@ trust_level = "trusted"
 		codexArgs = append(codexArgs, "--no-daemon")
 	}
 	args := append([]string{"respawn-pane", "-k", "-t", "codex:0.0", "-c", project}, codexArgs...)
-	mustRun(tmux, tmuxArgs(args...)...)
+	mustRun(tmuxPath, tmuxArgs(args...)...)
 
-	// Watch the actual drawn placeholder without using the reader under
-	// test to establish readiness; otherwise a reader failure looks like
-	// a boot timeout. No fixed sleep is needed before the first capture.
+	f := &realCodexScreen{t: t, root: root, started: started, release: release, requests: &requests,
+		command: func(args ...string) string { return mustRun(tmuxPath, tmuxArgs(args...)...) }}
+	f.wait("initial empty composer", func(pane string) bool {
+		return strings.Contains(pane, "› Ask Codex to do anything") && strings.Contains(pane, "mock-test-model")
+	})
+	size := strings.TrimSpace(f.command("display-message", "-p", "-t", realCodexPane, "#{pane_width}x#{pane_height}"))
+	if size != fmt.Sprintf("%dx%d", width, height) {
+		t.Fatalf("unexpected pane size %s", size)
+	}
+	return f
+}
+
+func (f *realCodexScreen) capture(state string) string {
+	f.t.Helper()
+	pane := f.command("capture-pane", "-p", "-t", realCodexPane)
+	f.t.Logf("%s:\n%s", state, pane)
+	return pane
+}
+
+func (f *realCodexScreen) raw() string {
+	return f.command("capture-pane", "-p", "-e", "-t", realCodexPane)
+}
+
+// Observe drawn text independently of the production reader used below.
+func (f *realCodexScreen) wait(state string, ready func(string) bool) string {
+	f.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
-	var pane string
 	for {
-		pane = mustRun(tmux, tmuxArgs("capture-pane", "-p", "-t", "codex:0.0")...)
-		if dead := strings.TrimSpace(mustRun(tmux, tmuxArgs("display-message", "-p", "-t", "codex:0.0", "#{pane_dead}")...)); dead == "1" {
-			t.Fatalf("Codex exited before drawing its composer\n%s", pane)
+		pane := f.command("capture-pane", "-p", "-t", realCodexPane)
+		if strings.TrimSpace(f.command("display-message", "-p", "-t", realCodexPane, "#{pane_dead}")) == "1" {
+			f.t.Fatalf("Codex exited before %s\n%s", state, pane)
 		}
-		if strings.Contains(pane, "› Ask Codex to do anything") && strings.Contains(pane, "mock-test-model") {
-			break
+		if ready(pane) {
+			f.t.Logf("%s:\n%s", state, pane)
+			return pane
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Codex did not draw its empty composer\n%s", pane)
+			f.t.Fatalf("Codex did not draw %s\n%s", state, pane)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	size := strings.TrimSpace(mustRun(tmux, tmuxArgs("display-message", "-p", "-t", "codex:0.0", "#{pane_width}x#{pane_height}")...))
-	if size != "120x32" {
-		t.Fatalf("unexpected pane size %s", size)
+}
+
+func (f *realCodexScreen) typeText(text string) {
+	f.command("send-keys", "-t", realCodexPane, "-l", "--", text)
+}
+
+func (f *realCodexScreen) paste(text string) {
+	f.t.Helper()
+	path := filepath.Join(f.root, "paste.txt")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		f.t.Fatal(err)
 	}
-	t.Logf("empty composer (%s):\n%s", size, pane)
-	if !CodexPaneAtComposer(StripANSI(pane)) {
-		t.Fatal("empty real Codex composer was not recognized")
+	f.command("load-buffer", "-b", "fixture", path)
+	f.command("paste-buffer", "-p", "-r", "-d", "-b", "fixture", "-t", realCodexPane)
+}
+
+func (f *realCodexScreen) checkUnsent() {
+	f.t.Helper()
+	if n := f.requests.Load(); n != 0 {
+		f.t.Fatalf("unsent draft triggered %d Responses requests", n)
 	}
 }
