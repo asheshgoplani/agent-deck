@@ -47,6 +47,15 @@ func fileExecutable(path string) bool {
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
+// Keep the real binary and its seeded sessions on one calendar day for
+// the Today filter. Pick once at setup, at least six hours from midnight.
+func visualTimeZone(start time.Time) string {
+	if h := start.UTC().Hour(); h < 6 || h >= 18 {
+		return "Etc/GMT+12"
+	}
+	return "UTC"
+}
+
 func (s *suite) setup() error {
 	if !fileExecutable(s.bin) {
 		return fmt.Errorf("target binary is not executable: %s", s.bin)
@@ -108,6 +117,7 @@ func (s *suite) setup() error {
 	// Never inherit agent identity, account/auth paths, TMUX, SSH agents or
 	// host XDG paths.
 	s.env = []string{
+		"TZ=" + visualTimeZone(time.Now()),
 		"HOME=" + s.root,
 		"XDG_CONFIG_HOME=" + s.root + "/.config",
 		"XDG_CACHE_HOME=" + s.root + "/.cache",
