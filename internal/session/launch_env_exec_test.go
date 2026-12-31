@@ -169,6 +169,12 @@ func (r *launchEnvRig) launch(t *testing.T, path string) (*Instance, map[string]
 			[]byte(`{"type":"user","sessionId":"`+inst.ClaudeSessionID+`","message":{"role":"user","content":"hi"}}`+"\n"), 0o600))
 	case "restart-dead":
 		require.NoError(t, inst.tmuxSession.Kill())
+		// Kill removes the tmux session before its processes finish exiting.
+		// Establish a dead generation before asking for a single restart.
+		require.Eventually(t, func() bool {
+			status := inst.OwnershipStatus()
+			return !status.PaneAttached && status.Admissible()
+		}, 3*time.Second, 20*time.Millisecond, "previous launch still owns processes after tmux exit")
 	case "start-again":
 		require.NoError(t, inst.Kill())
 		require.NoError(t, inst.Start())
