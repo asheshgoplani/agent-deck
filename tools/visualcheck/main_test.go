@@ -9,7 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
@@ -291,5 +293,21 @@ func TestCommittedGoldensKeepWholeDialogBoxes(t *testing.T) {
 		if reason := clippedDialogBorder(string(data)); reason != "" {
 			t.Errorf("%s: %s", filepath.Base(path), reason)
 		}
+	}
+}
+
+func TestTodayAcrossMidnight(t *testing.T) {
+	start := time.Date(2026, 12, 30, 23, 59, 30, 0, time.UTC)
+	loc, err := time.LoadLocation(visualTimeZone(start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, elapsed := range []time.Duration{0, time.Minute, 100 * time.Second} {
+		now := start.Add(elapsed)
+		t.Run(now.Format(time.TimeOnly), func(t *testing.T) {
+			if !session.TimeFilterToday.Matches(start, now.In(loc)) {
+				t.Fatal("Today lost the seeded session")
+			}
+		})
 	}
 }

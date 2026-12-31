@@ -19,7 +19,7 @@ import (
 func offlineRemoteHome(t *testing.T) (*Home, session.RemoteSessionInfo, time.Time) {
 	t.Helper()
 	h, rs := newStaleRemoteHome(t, false, "timeout", 70*time.Second)
-	now := time.Now()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.Local)
 	clock := &fakeRemoteClock{now: now}
 	h.remoteNow = clock.Now
 	lastSeen := now.Add(-70 * time.Second)
@@ -29,7 +29,8 @@ func offlineRemoteHome(t *testing.T) (*Home, session.RemoteSessionInfo, time.Tim
 	state.LastOKAt = lastSeen
 	h.remotePolls["dev"] = state
 	h.remoteFetchedAt["dev"] = lastSeen
-	h.remoteLatency = map[string]session.RemoteLatency{"dev": {Offline: true, MeasuredAt: now}}
+	// Probe freshness uses time.Since, independently of the remote display clock.
+	h.remoteLatency = map[string]session.RemoteLatency{"dev": {Offline: true, MeasuredAt: time.Now()}}
 	h.remotePollBackoffs = map[string]remotePollBackoff{"dev": {strikes: 2, until: now.Add(40 * time.Second)}}
 	return h, rs, lastSeen
 }
@@ -105,7 +106,7 @@ func TestRemoteOffline_AttachWithoutHoldPollsNow(t *testing.T) {
 	}
 	// A snapshot stamp for a host with no rows is not a sighting.
 	h.remoteSessions["dev"] = nil
-	h.remoteFetchedAt["dev"] = time.Now().Add(-time.Hour)
+	h.remoteFetchedAt["dev"] = h.remoteClock().Add(-time.Hour)
 	if info, _ := h.remoteOffline("dev"); !info.lastSeen.IsZero() {
 		t.Fatalf("a host never reached must have no last seen, got %v", info.lastSeen)
 	}
@@ -137,7 +138,7 @@ func TestRemoteOffline_LinkBackEndsBackoff(t *testing.T) {
 	}
 	// The listing failed again; the probe keeps answering: hold stays.
 	h.remotesFetchActive = false
-	h.remotePollBackoffs["dev"] = remotePollBackoff{strikes: 3, until: time.Now().Add(time.Minute)}
+	h.remotePollBackoffs["dev"] = remotePollBackoff{strikes: 3, until: h.remoteClock().Add(time.Minute)}
 	if cmd := probe(false); cmd != nil {
 		t.Fatal("a probe that was already up must not drop the backoff again")
 	}
@@ -250,5 +251,26 @@ func TestFormatRemoteLastSeen(t *testing.T) {
 		if got := formatRemoteRetry(d); got != want {
 			t.Fatalf("%v: %q want %q", d, got, want)
 		}
+	}
+}
+
+func TestRemoteOfflineMidnight(t *testing.T) {
+	start := time.Date(2026, 12, 30, 23, 59, 30, 0, time.Local)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		want    string
+	}{
+		{0, "23:58"}, {time.Minute, "Dec 30 23:59"}, {100 * time.Second, "00:00"},
+	} {
+		now := start.Add(tc.elapsed)
+		t.Run(now.Format(time.TimeOnly), func(t *testing.T) {
+			o := remoteOfflineInfo{lastSeen: now.Add(-70 * time.Second), retryIn: 40 * time.Second}
+			if got := o.headerNote(now); got != "offline since "+tc.want {
+				t.Error(got)
+			}
+			if got := o.attachRefusal("dev", now); got != "dev is offline (last seen "+tc.want+"); retrying in 40s" {
+				t.Error(got)
+			}
+		})
 	}
 }
