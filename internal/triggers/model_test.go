@@ -251,3 +251,20 @@ func TestHealthAfterOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestAbsentMutedTriggerNotProblem(t *testing.T) {
+	until := modelNow.Add(time.Hour)
+	rows := []statedb.TriggerRow{
+		{ID: "heartbeat:gone", Kind: KindHeartbeat, Source: "gone", MutedUntil: until},
+	}
+	views := Build(rows, nil, nil, "deckbox", modelNow)
+	if len(views) != 1 || views[0].Origin != "absent" || !views[0].Muted {
+		t.Fatalf("absent view = %+v", views)
+	}
+	if views[0].IsProblem() {
+		t.Fatalf("absent muted trigger must not count as a problem: %+v", views[0])
+	}
+	if probs := (Filter{All: true, Health: "problems"}).Apply(views); len(probs) != 0 {
+		t.Fatalf("problems filter included absent muted trigger: %+v", probs)
+	}
+}

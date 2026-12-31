@@ -142,22 +142,50 @@ counts as very noisy and shows under `--health problems`.
 
 ## Mute
 
-A mute works at the receiver. While a trigger is muted, its sends are
-accepted: `session send` exits 0 and prints success
-(`{"success": true, "muted": true, "muted_until": …, "trigger_id": …}` with
-`--json`), the fire is logged with outcome `muted`, and nothing is typed into
-the pane. The host job keeps running on its schedule; agent-deck never
-pauses, stops or disables a launchd job, systemd unit or cron entry. A mute
-expires on its own (default 24 h, `--for` to change it), survives a rescan,
-and ends early with `triggers unmute`.
+A mute works at the receiver and belongs to the **source id** only (stored
+apart from scan data in that profile's database). While a source is muted,
+every send with that source id — regardless of unit, target or profile — is
+accepted (`session send` exits 0 and prints
+`{"success": true, "muted": true, "muted_until": …, "trigger_id": …}` with
+`--json`), logged with outcome `muted`, and never typed into the pane. If two
+or more units share the same `--source`, they share one mute: muting that
+source silences all of them and unmuting restores all of them. The host jobs
+keep running on their schedule; agent-deck never pauses, stops or disables a
+launchd job, systemd unit or cron entry. A mute expires on its own (default
+24 h, `--for` to change it), is never deleted or moved by a scan, survives
+rescans, partial scans and unit removal/return, stays visible under
+`triggers --all` while its unit is absent (without counting as a health
+problem) so it can be unmuted by id, and ends early with `triggers unmute`.
+Expired mutes are cleaned up automatically.
+
+When a unit moves between two named sources and each is unique to that
+unit at the time of its scan, the new source gets a copy of the active mute.
+The old source stays muted. The later deadline wins. This also silences
+senders outside the scan that use the new source ID.
+
+If the new source is shared by several scanned units, the scan leaves its
+mute unchanged. When a previously unique muted unit joins an unmuted shared
+source, the command that detects the move (`triggers` or `triggers scan`)
+shows a one-time warning and the command to mute the shared source.
+JSON output includes the warning in `warnings`.
+
+A mute set on a
+unit's own scheduler id (`systemd:<unit>`, `launchd:<label>`) remains active
+as a backstop and can be muted or unmuted directly by that unit id even while
+the unit runs under a named `--source`; muting that unit under its named
+source replaces the older unit-id mute, and unmuting the source clears both.
+When two senders use the same `--source` and only one is muted by its unit id,
+the other sender still sends; mute the source id to stop both. Mutes set by an
+older agent-deck binary are still respected; an unmute by an older binary does
+not end a mute set by a newer binary.
 
 ## Storage and retention
 
-Triggers live in the profile's `state.db`, in two tables: `triggers` (one row
-per sender: kind, source, target as written, schedule, config path, whether it
-was pushed and/or scanned, and the mute) and `trigger_fires` (the fire log:
-time, target, receiving session id, outcome, first line, text hash, no-op
-flag). Fires older than 7 days are dropped, and at most 2000 fires are kept
+Triggers live in the profile's `state.db`, in three tables: `triggers` (one
+row per sender: kind, source, target as written, schedule, config path,
+whether it was pushed and/or scanned), `trigger_mutes` (active mutes by source
+id, kept separate from scan rows), and `trigger_fires` (the fire log: time,
+target, receiving session id, outcome, first line, text hash, no-op flag). Fires older than 7 days are dropped, and at most 2000 fires are kept
 per trigger; both bounds apply on every insert, so no sweeper is needed. A
 rescan drops units that disappeared unless they also fired by push. Every
 change bumps the `triggers_rev` metadata key and publishes a
