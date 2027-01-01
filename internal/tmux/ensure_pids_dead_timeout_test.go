@@ -51,7 +51,7 @@ func TestEnsurePIDsDead_ProbeTimeoutIsUnverifiedAndUnsignalled(t *testing.T) {
 // signal-0 check is still enough to tell a dead pid from a live one: a dead pid
 // must not inflate the "unverified" list and keep a receipt open.
 func TestFilterAliveOurProcesses_PastDeadlineSeparatesDeadFromLive(t *testing.T) {
-	dead := exec.Command("/bin/true")
+	dead := exec.Command("true")
 	require.NoError(t, dead.Run())
 	deadPID := dead.Process.Pid
 

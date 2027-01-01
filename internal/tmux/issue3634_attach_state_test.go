@@ -45,7 +45,10 @@ func TestIssue3634_AttachStateIsSettledByEvidence(t *testing.T) {
 		return &Session{Name: "agentdeck_x_0123abcd", SocketName: socket}, path
 	}
 	t.Run("kernel table", func(t *testing.T) {
-		socket, _ := serverlessSocket(t, true)
+		socket, path := serverlessSocket(t, true)
+		if _, known := socketBoundInProcNet(path); !known {
+			t.Skip("kernel socket table unavailable")
+		}
 		s := &Session{Name: "agentdeck_x_0123abcd", SocketName: socket}
 		if got := s.AttachState(); got != LivenessAbsent {
 			t.Errorf("dead server, kernel table readable: %v", got)
