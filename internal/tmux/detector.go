@@ -121,11 +121,17 @@ const (
 	antigravityTaskBlock = `(?:` + antigravityTaskRows + `)?`
 	// Every footer pattern below shares this border, so ready, busy and queued
 	// agree on where the footer starts.
-	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n` + antigravityTaskBlock
+	antigravityComposerBot = antigravityBottomRule + `\n` + antigravityTaskBlock
+	// Usage indicators put a short numeric readout (ctx 6% or ctx 420k/1M)
+	// before the final two dashes. Keep prose and box borders out of the rule.
+	antigravityBottomRule    = `[ \t]*─{5,}(?: [A-Za-z]{1,16} [0-9][0-9A-Za-z%./:]{0,31} ──)?[ \t]*`
 	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + `[^\n]*`
-	// Allow a toast or extra status rows, but not enough lines for a newer
-	// composer to have replaced the matched one.
-	antigravityFooterEnd = `[^\n]*(?:\n[^\n]*){0,3}(?:\n[ \t]*)*\z`
+	// A busy footer may have headings like "───── heading" below it.
+	// A lone border below "esc to cancel" puts that text inside the
+	// draft. A full empty composer can appear during a busy redraw.
+	antigravityRedraw    = `\n` + antigravityComposerTop + `[ \t]*>[ \t]*\n` + antigravityBottomRule
+	antigravityFooterEnd = `[^\n]*(?:` + antigravityRedraw +
+		`|(?:\n[ \t]*(?:[^─ \t\n][^\n]*|─[^\n]*[^─ \t\n][ \t]*)?){0,3})(?:\n[ \t]*)*\z`
 	// Same bounded tail, refusing any line starting with a horizontal rule so a
 	// stale composer cannot match across a newer composer frame below it.
 	antigravityNoRuleFooterEnd = `[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?){0,3}(?:\n[ \t]*)*\z`
@@ -151,10 +157,16 @@ var (
 	antigravityBusy   = regexp.MustCompile(antigravityBusyFooter)
 	antigravityQueued = regexp.MustCompile(antigravityQueuedBusy)
 	// antigravityTasks is a task block under a composer's bottom rule ($1).
-	antigravityTasks = regexp.MustCompile(`(?m)(^[ \t]*─{5,}[ \t]*\n)` + antigravityTaskRows)
+	antigravityTasks      = regexp.MustCompile(`(?m)(^` + antigravityBottomRule + `\n)` + antigravityTaskRows)
+	antigravityBottomLine = regexp.MustCompile(`^` + antigravityBottomRule + `$`)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
+
+// IsAntigravityBottomRule recognizes the lower composer border with or without a usage indicator.
+func IsAntigravityBottomRule(line string) bool {
+	return antigravityBottomLine.MatchString(line)
+}
 
 // antigravityFrameTail starts at the fifth rule from the bottom, or at the
 // highest one when there are fewer: a full frame (two composer rules and one
@@ -170,7 +182,7 @@ func antigravityFrameTail(content string) string {
 		scan = strings.LastIndexByte(content[:at], '\n') + 1
 		line, _, _ := strings.Cut(content[scan:], "\n")
 		// A command, box or draft can contain a run of rule characters.
-		if strings.Trim(strings.Trim(line, " \t"), "─") == "" {
+		if IsAntigravityBottomRule(line) {
 			start = scan
 			rules++
 		}
