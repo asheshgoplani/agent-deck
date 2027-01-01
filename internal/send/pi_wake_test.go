@@ -961,14 +961,21 @@ func sendWithin(t *testing.T, ctx context.Context, limit time.Duration, path str
 }
 
 func TestPiWakeSocket_WriteFailureAfterDialIsCommittedNeverUnavailable(t *testing.T) {
-	f := newFakePi(t, nil)
-	c := dialedConn(t, f.path)
+	_, path, ln := listenPrivately(t)
+	c := dialedConn(t, path)
+	// Keep the peer alive through the credential lookup. Closing on EOF
+	// can make macOS fail that lookup before the intended write failure.
+	peer, err := ln.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
 	// Shut the write side after the dial: the frame write then fails, which
 	// is after the send is committed and must never be typed (double delivery).
 	if err := c.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	res, err := wakePi(t, f.path, "wake", PiWakeOptions{})
+	res, err := wakePi(t, path, "wake", PiWakeOptions{})
 	var committed *CommittedError
 	if !errors.As(err, &committed) {
 		t.Fatalf("error = %v (%T), want *CommittedError", err, err)

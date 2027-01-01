@@ -26,7 +26,7 @@ func TestCaptureGoneFromErr_KnownStderrMarkers(t *testing.T) {
 		{"cant find pane", "can't find pane: %304", true},
 		{"cant find window", "can't find window: 0", true},
 		{"no such session", "no such session: agentdeck_bar", true},
-		{"no server running", "no server running on /private/tmp/tmux-501/default", true},
+		{"no server running", "no server running on " + filepath.Join(t.TempDir(), "absent"), true},
 		{"lost server", "lost server", true},
 		{"server exited", "server exited unexpectedly", true},
 		{"stale socket", "error connecting to /private/tmp/tmux-501/adtmux (No such file or directory)", true},
