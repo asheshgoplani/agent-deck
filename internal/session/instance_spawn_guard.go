@@ -203,6 +203,7 @@ func recordInstanceSpawn(instanceID string) {
 	if movedPath, err := instanceSpawnMovePath(instanceID); err == nil {
 		_ = os.Remove(movedPath)
 	}
+	clearObservedStopRecord(instanceID)
 }
 
 // recordInstanceMove bumps the spawn generation and leaves a distinct moved

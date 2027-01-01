@@ -1341,12 +1341,25 @@ func (h *Home) persistPolledStatuses(db *statedb.StateDB, instances []*session.I
 		if !h.isPolledByMe(inst.ID) {
 			continue
 		}
+		prevObs, obsGen, wasObservedStop := inst.ConsumeObservedStop()
 		status := string(inst.GetStatusThreadSafe())
 		prev, ok := h.lastPersistedStatus[inst.ID]
 		if ok && prev == status {
 			continue
 		}
 		if !ok {
+			if status == string(session.StatusStopped) && wasObservedStop && prevObs != session.StatusStopped {
+				committed, applied := writeStatusIfCurrent(db, inst.ID, string(prevObs), status, inst.GetToolThreadSafe())
+				if applied {
+					inst.RecordObservedStop(obsGen)
+				} else if committed != "" {
+					inst.SetStatusThreadSafe(session.Status(committed))
+					status = committed
+					adoptedCommitted = true
+				}
+				h.lastPersistedStatus[inst.ID] = status
+				continue
+			}
 			_ = db.WriteStatus(inst.ID, status, inst.GetToolThreadSafe())
 			h.lastPersistedStatus[inst.ID] = status
 			continue
@@ -1357,6 +1370,9 @@ func (h *Home) persistPolledStatuses(db *statedb.StateDB, instances []*session.I
 		// sweep then classifies the vanished pane as "error". Last writer
 		// wins would turn the deliberate stop into an error.
 		committed, applied := writeStatusIfCurrent(db, inst.ID, prev, status, inst.GetToolThreadSafe())
+		if applied && status == string(session.StatusStopped) && wasObservedStop && prevObs != session.StatusStopped {
+			inst.RecordObservedStop(obsGen)
+		}
 		if !applied && committed != "" {
 			inst.SetStatusThreadSafe(session.Status(committed))
 			status = committed

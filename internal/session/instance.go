@@ -921,6 +921,14 @@ type Instance struct {
 	// stopRevision is guarded by mu and invalidates unlocked liveness probes.
 	stopRevision uint64
 
+	// observedStop* (guarded by mu) records a status-sweep transition from a
+	// non-stopped status to StatusStopped (without a clean exit) so the daemon
+	// or TUI can write the durable observed-stop marker when its CAS DB write
+	// succeeds.
+	observedStopPending    bool
+	observedStopPrevStatus Status
+	observedStopSpawnGen   uint64
+
 	// tmuxFlipFromRunningPending debounces a purely tmux-inferred flip AWAY from
 	// running (→ waiting/error). A long single tool-call (past the hook freshness
 	// window) or transient subprocess churn can momentarily present the pane as a
@@ -2837,7 +2845,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			return nil
 		}
 		i.Status = StatusRunning
-		i.ClearManualStop()
+		i.observedStopPending = false
+		i.ClearObservedStop()
 	}
 
 	// Session exists - clear error check timestamp

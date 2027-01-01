@@ -891,6 +891,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 				statuses[inst.ID] = previousStatus
 				continue
 			}
+			prevObs, obsGen, wasObservedStop := inst.ConsumeObservedStop()
 			status := normalizeStatusString(string(inst.GetStatusThreadSafe()))
 			if db != nil && status != previousStatus {
 				applied, err := db.WriteStatusIfCurrent(inst.ID, previousStatus, status, inst.Tool)
@@ -910,6 +911,9 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 					inst.Status = Status(statuses[inst.ID])
 					inst.mu.Unlock()
 					continue
+				}
+				if status == string(StatusStopped) && wasObservedStop && prevObs != StatusStopped {
+					inst.RecordObservedStop(obsGen)
 				}
 			}
 			statuses[inst.ID] = status

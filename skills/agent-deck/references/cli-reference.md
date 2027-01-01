@@ -1077,7 +1077,9 @@ the (multi-minute) sweep can never be lost.
 Opt-in, once-per-boot session autostart. Only local, non-archived sessions you
 explicitly enable are started after a host reboot, at most once per boot per
 enable toggle. Sessions stopped deliberately (`session stop` or `/exit`) stay
-stopped across reboots until started again. Opted-in sessions also show up in
+stopped across reboots until started again or re-enabled with `autostart enable`.
+Sessions stopped by the idle timeout count as stopped and stay off across
+reboots until started again or re-enabled. Opted-in sessions also show up in
 `agent-deck list` (table `AUTOSTART` column when any session is opted in, and
 `"autostart": true` in `--json`) and `agent-deck session show` (`Autostart: on`
 and `"autostart": true`).
@@ -1090,7 +1092,7 @@ agent-deck autostart [list] [id|title] [--json] [-q]
 
 Lists local sessions in the resolved profile with their autostart policy (`on`/`off`),
 current session state, and current-boot outcome (`handled`, `pending`, `stopped (manual)`,
-`retrying (N/3)`, `retry-limit (3/3)`, or `missing` for deleted registrations).
+`auth-hold`, `retrying (N/3)`, `retry-limit (3/3)`, or `missing` for deleted registrations).
 
 ### autostart enable / disable
 
@@ -1100,10 +1102,12 @@ agent-deck autostart disable <id|title> [--json]
 ```
 
 Matches only an exact session ID or unique exact title (preserving whitespace).
-`enable` refuses missing, archived, and remote/SSH sessions. `disable` never
-stops a running session and can clear stale registrations for deleted sessions.
-Toggling `disable` then `enable` mints a fresh token so the session can retry
-during the current boot without resetting other sessions' boot ledger.
+`enable` refuses missing, archived, and remote/SSH sessions. Running `enable` on
+a currently stopped session schedules it to start at the next boot (a subsequent
+stop keeps it off again). `disable` never stops a running session and can clear
+stale registrations for deleted sessions. Toggling `disable` then `enable` mints
+a fresh token so the session can retry during the current boot without resetting
+other sessions' boot ledger.
 
 ### autostart run
 

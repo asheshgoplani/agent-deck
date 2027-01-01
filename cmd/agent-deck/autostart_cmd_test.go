@@ -253,6 +253,16 @@ func TestAutostartExactIDCommandBoundary(t *testing.T) {
 		if len(args) < 5 || args[0] != "-p" || args[2] != "session" || args[3] != "start" {
 			t.Fatalf("unexpected child arguments: %q", args)
 		}
+		// Verify the child sees the parent's title-decoy fixture rather than
+		// an empty isolated HOME so omitting --exact-id would actually match it.
+		st, loaded, _, err := loadSessionData(args[1])
+		if err != nil {
+			t.Fatalf("child loadSessionData: %v", err)
+		}
+		_ = st.Close()
+		if decoy, _, _ := ResolveSession(args[4], loaded); decoy == nil {
+			t.Fatalf("child sandbox missing title-decoy fixture for %q", args[4])
+		}
 		handleSessionStart(args[1], args[4:])
 		return
 	}
@@ -318,6 +328,7 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("AGENT_DECK_TASK6_HELPER_PROCESS", "1")
 	original := autostartCommandContext
 	t.Cleanup(func() { autostartCommandContext = original })
 	var child *exec.Cmd
@@ -470,7 +481,7 @@ func TestHandleAutostartEnableDisableAndList(t *testing.T) {
 	}
 }
 
-func TestHandleAutostartEnableStoppedSessionNotesManualStart(t *testing.T) {
+func TestHandleAutostartEnableOnStoppedSessionStartsAtNextBoot(t *testing.T) {
 	tmp := t.TempDir()
 	profile := uniqueAutostartTestProfile(t)
 
@@ -483,23 +494,63 @@ func TestHandleAutostartEnableStoppedSessionNotesManualStart(t *testing.T) {
 	inst := session.NewInstance("stopped-desk", tmp)
 	inst.Tool = "shell"
 	inst.Status = session.StatusStopped
-	inst.MarkManuallyStopped()
-	t.Cleanup(inst.ClearManualStop)
+	t.Cleanup(inst.ClearObservedStop)
 	instances := []*session.Instance{inst}
 	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
 		t.Fatalf("SaveWithGroups: %v", err)
 	}
 
-	out := captureStdout(t, func() {
+	// Before enabling, a stopped session without an observed-stop mark stays off.
+	before, err := loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions before enable: %v", err)
+	}
+	if !before[inst.ID].DeliberatelyStopped {
+		t.Fatalf("expected stopped session before enable to have DeliberatelyStopped=true, got %+v", before[inst.ID])
+	}
+
+	// Enabling a stopped session schedules it for the next boot and says so in
+	// both text and --json output.
+	textOut := captureStdout(t, func() {
+		handleAutostart(profile, []string{"enable", "stopped-desk"})
+	})
+	if !strings.Contains(textOut, "start at the next boot") {
+		t.Fatalf("expected text output to say session will start at the next boot, got %q", textOut)
+	}
+
+	jsonOut := captureStdout(t, func() {
 		handleAutostart(profile, []string{"enable", "stopped-desk", "--json"})
 	})
 	var resp map[string]interface{}
-	if err := json.Unmarshal([]byte(out), &resp); err != nil {
-		t.Fatalf("unmarshal json (%q): %v", out, err)
+	if err := json.Unmarshal([]byte(jsonOut), &resp); err != nil {
+		t.Fatalf("unmarshal json (%q): %v", jsonOut, err)
 	}
 	note, _ := resp["note"].(string)
-	if !strings.Contains(note, "stopped") || !strings.Contains(note, "manually") {
-		t.Fatalf("expected stopped-session note in enable response, got %+v", resp)
+	if !strings.Contains(note, "start at the next boot") {
+		t.Fatalf("expected next-boot note in enable JSON response, got %+v", resp)
+	}
+	if flagVal, _ := resp["start_on_next_boot"].(bool); !flagVal {
+		t.Fatalf("expected start_on_next_boot=true in enable JSON response, got %+v", resp)
+	}
+
+	afterEnable, err := loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions after enable: %v", err)
+	}
+	if afterEnable[inst.ID].DeliberatelyStopped {
+		t.Fatalf("expected enable on stopped session to allow next-boot start, got %+v", afterEnable[inst.ID])
+	}
+
+	// A deliberate stop after enable keeps the session off again.
+	if err := inst.Kill(); err != nil {
+		t.Fatalf("Kill after enable: %v", err)
+	}
+	afterStop, err := loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions after stop: %v", err)
+	}
+	if !afterStop[inst.ID].DeliberatelyStopped {
+		t.Fatalf("expected stop after enable to keep session off, got %+v", afterStop[inst.ID])
 	}
 }
 
@@ -1000,10 +1051,8 @@ func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
 		t.Fatalf("SaveWithGroups: %v", err)
 	}
 
-	// Simulate a concurrent `session stop` committing StatusStopped and the
-	// durable manual-stop marker after the autostart pass loaded its stale running snapshot.
-	inst.MarkManuallyStopped()
-	t.Cleanup(inst.ClearManualStop)
+	// Simulate a concurrent `session stop` committing StatusStopped (with no
+	// observed-stop mark) after the autostart pass loaded its stale running snapshot.
 	applied, err := storage.GetDB().WriteStatusIfCurrent(inst.ID, string(session.StatusRunning), string(session.StatusStopped), inst.Tool)
 	if err != nil || !applied {
 		t.Fatalf("simulate concurrent stop: applied=%v err=%v", applied, err)
@@ -1100,7 +1149,7 @@ func TestShouldDropClaudeConfigDirPrecedence(t *testing.T) {
 	}
 }
 
-func TestLoadAutostartOpenCodeStoppedByDaemonIsEligible(t *testing.T) {
+func TestLoadAutostartOlderBinaryStopStaysOffAndObservedEndRecovers(t *testing.T) {
 	tmp := t.TempDir()
 	profile := uniqueAutostartTestProfile(t)
 
@@ -1108,14 +1157,33 @@ func TestLoadAutostartOpenCodeStoppedByDaemonIsEligible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStorage: %v", err)
 	}
-	inst := session.NewInstance("opencode-after-reboot", tmp)
-	inst.Tool = "opencode"
-	// Simulate the notify daemon observing the gone OpenCode pane after reboot
-	// and persisting StatusStopped WITHOUT a manual-stop marker.
-	inst.Status = session.StatusStopped
-	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
-	t.Cleanup(inst.ClearManualStop)
-	instances := []*session.Instance{inst}
+	// 1. Session stopped by an older agent-deck binary: state.db says stopped,
+	//    no observed-stop marker exists. Must fail closed (stay off at boot).
+	olderStop := session.NewInstance("older-binary-stop", tmp)
+	olderStop.Tool = "opencode"
+	olderStop.Status = session.StatusStopped
+	olderStop.CreatedAt = time.Now().Add(-5 * time.Minute)
+	t.Cleanup(olderStop.ClearObservedStop)
+
+	// 2. OpenCode session whose pane vanished on reboot and was observed by the
+	//    daemon/TUI (StatusStopped + matching current-generation observed-stop).
+	observedReboot := session.NewInstance("opencode-daemon-observed", tmp)
+	observedReboot.Tool = "opencode"
+	observedReboot.Status = session.StatusStopped
+	observedReboot.CreatedAt = time.Now().Add(-5 * time.Minute)
+	t.Cleanup(observedReboot.ClearObservedStop)
+	observedReboot.RecordObservedStop(session.SpawnGeneration(observedReboot.ID))
+
+	// 3. OpenCode session still marked StatusRunning in state.db when autostart
+	//    looks first: even though autostart's own UpdateStatus classifies the
+	//    gone pane as StatusStopped, the saved pre-check status governs.
+	autostartFirst := session.NewInstance("opencode-autostart-first", tmp)
+	autostartFirst.Tool = "opencode"
+	autostartFirst.Status = session.StatusRunning
+	autostartFirst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	t.Cleanup(autostartFirst.ClearObservedStop)
+
+	instances := []*session.Instance{olderStop, observedReboot, autostartFirst}
 	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
 		_ = storage.Close()
 		t.Fatalf("SaveWithGroups: %v", err)
@@ -1126,19 +1194,14 @@ func TestLoadAutostartOpenCodeStoppedByDaemonIsEligible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadAutostartLocalSessions: %v", err)
 	}
-	info := sessions[inst.ID]
-	if info.DeliberatelyStopped {
-		t.Fatalf("expected OpenCode session classified stopped by daemon to remain eligible, got %+v", info)
+	if !sessions[olderStop.ID].DeliberatelyStopped {
+		t.Fatalf("expected stop made by older binary (no observed-stop mark) to stay off, got %+v", sessions[olderStop.ID])
 	}
-
-	// Now record an actual manual stop; autostart must treat it as deliberate.
-	inst.MarkManuallyStopped()
-	sessions, err = loadAutostartLocalSessions(profile, nil)
-	if err != nil {
-		t.Fatalf("loadAutostartLocalSessions after manual stop: %v", err)
+	if sessions[observedReboot.ID].DeliberatelyStopped {
+		t.Fatalf("expected daemon-observed OpenCode end to recover, got %+v", sessions[observedReboot.ID])
 	}
-	if !sessions[inst.ID].DeliberatelyStopped {
-		t.Fatalf("expected manually stopped OpenCode session to be skipped, got %+v", sessions[inst.ID])
+	if sessions[autostartFirst.ID].DeliberatelyStopped {
+		t.Fatalf("expected OpenCode with saved StatusRunning to recover when autostart looks first, got %+v", sessions[autostartFirst.ID])
 	}
 }
 

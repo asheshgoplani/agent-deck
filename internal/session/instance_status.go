@@ -358,6 +358,7 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 	hookStatus := i.terminatedPaneHookStatusLocked(pass)
 
 	i.mu.Unlock()
+	spawnGen := spawnGenerationSnapshot(instanceID)
 	var sample func() (int, bool)
 	if tmuxSession != nil {
 		sample = paneDeadExitStatus
@@ -370,14 +371,23 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 		exitCode, haveExitCode = readCommandExitReceipt(receiptPath)
 	}
 	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, tool, hookStatus)
+	cleanExit := status == StatusStopped && TerminalExitVerdict(instanceID, readHookStatusFile(instanceID), exitCode, haveExitCode) == ExitClean
 	i.mu.Lock()
 
 	if i.Status != StatusStopped {
+		prevStatus := i.Status
 		status, substate = i.classifyCustomCommandExit(status, substate, exitCode, haveExitCode)
 		i.Status = status
 		i.terminatedPaneSubstate = substate
 		i.terminatedPaneHadExitCode = haveExitCode
 		i.setTerminatedPaneExitCode(exitCode, haveExitCode)
+		if status == StatusStopped && !cleanExit {
+			i.observedStopPending = true
+			i.observedStopPrevStatus = prevStatus
+			i.observedStopSpawnGen = spawnGen
+		} else {
+			i.observedStopPending = false
+		}
 	}
 }
 

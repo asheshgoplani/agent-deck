@@ -354,12 +354,18 @@ func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, boo
 	if strings.TrimSpace(inst.SSHHost) != "" {
 		return autostart.SessionInfo{ID: inst.ID, Title: inst.Title, Remote: true}, false
 	}
+	// Decide deliberate-stop from the persisted status BEFORE UpdateStatus()
+	// runs so autostart's own probe cannot turn a rebooted session into a
+	// deliberate stop, while any persisted StatusStopped without a matching
+	// current-generation observed-stop marker fails closed and stays off.
 	storedStatus := inst.Status
+	observedStop, allowCleanExit := inst.ObservedStopState()
+	cleanExit := inst.HookRecordsCleanExit() && !allowCleanExit
+	deliberatelyStopped := (storedStatus == session.StatusStopped && !observedStop) || cleanExit
 
 	_ = inst.UpdateStatus()
 	exists := autostartExistsFn(inst)
 	foreignServer := autostartForeignServerFn(inst)
-	deliberatelyStopped := inst.IsManuallyStopped() || inst.HookRecordsCleanExit()
 	staleRunning := storedStatus == session.StatusRunning && !exists && !foreignServer
 	if staleRunning {
 		if deliberatelyStopped {
@@ -502,18 +508,26 @@ func handleAutostartEnable(profile string, args []string) {
 		msg = fmt.Sprintf("Autostart already enabled for %q (%s)", termtext.Clean(res.Title), res.ID)
 	}
 	var note string
+	startOnNextBoot := false
 	if info, ok := sessions[res.ID]; ok && !info.Exists {
-		if info.DeliberatelyStopped {
-			note = "session is currently stopped and stays off across reboots until started manually"
-			msg += "\nNote: " + note
-		} else if info.AuthHeld {
+		if info.AuthHeld {
 			note = fmt.Sprintf("session is currently on auth hold and will be skipped until credentials are repaired (%s)", info.AuthRemedy)
+			msg += "\nNote: " + note
+		} else if info.DeliberatelyStopped || info.Status == string(session.StatusStopped) {
+			if err := session.AllowAutostartOnStopped(res.ID); err != nil {
+				failAutostart(out, fmt.Errorf("mark stopped session for next-boot autostart: %w", err))
+			}
+			startOnNextBoot = true
+			note = "session is currently stopped and will start at the next boot"
 			msg += "\nNote: " + note
 		}
 	}
 	data := map[string]interface{}{
 		"success": true, "profile": resolvedProfile, "id": res.ID,
 		"title": res.Title, "autostart": true, "already_enabled": res.AlreadyEnabled,
+	}
+	if startOnNextBoot {
+		data["start_on_next_boot"] = true
 	}
 	if note != "" {
 		data["note"] = note

@@ -224,7 +224,7 @@ func launchExitCode(instanceID string) (int, bool) {
 	return code, true
 }
 
-// commitLaunchToken clears any prior manual-stop marker, stores the token
+// commitLaunchToken clears any prior observed-stop marker, stores the token
 // prepareCommand minted for the launch whose pane tmux just started or
 // respawned (Start, RespawnPane), and drops the previous launch's kept exit
 // code (storeLaunchToken). Until then the previous launch's token stays
@@ -235,7 +235,7 @@ func launchExitCode(instanceID string) (int, bool) {
 // running. Token storage is a no-op when the last prepareCommand minted nothing
 // (not a Claude-compatible tool).
 func (i *Instance) commitLaunchToken() {
-	i.ClearManualStop()
+	i.ClearObservedStop()
 	if !i.launchTokenPending {
 		return
 	}
