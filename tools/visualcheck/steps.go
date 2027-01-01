@@ -608,6 +608,15 @@ func stepAttachShell(w *widthRun) error {
 	}, 5*time.Second); err != nil {
 		return err
 	}
+	// The child window can already be sh while the outer status bar
+	// still shows clear. Allow one tmux status interval (15s) plus the
+	// usual redraw budget. Return as soon as the captured pane is ready.
+	if err := w.waitFor(func() (bool, error) {
+		pane, err := w.pane()
+		return err == nil && outerShellReady(pane, w.sd.shellLive.tmuxName, w.spec.width), err
+	}, 20*time.Second); err != nil {
+		return fmt.Errorf("waiting for attached shell to appear: %w", err)
+	}
 	w.capture("12-attach-shell")
 	return nil
 }
@@ -774,6 +783,23 @@ func contains(s, sub string) bool { return strings.Contains(s, sub) }
 // shellPromptRe matches a shell prompt marker at the end of a line: $ for a
 // regular user, # for root (a root container's sandbox shell).
 var shellPromptRe = regexp.MustCompile(`[$#]\s*$`)
+
+func outerShellReady(pane, sessionName string, width int) bool {
+	pane = strings.TrimRight(pane, " \t\n\r")
+	last := strings.LastIndexByte(pane, '\n')
+	if last < 0 || strings.Contains(pane, "safer defaults") || strings.Contains(pane, "export AGENTDECK") || !shellPromptReady(pane[:last]) {
+		return false
+	}
+	status, ok := strings.CutPrefix(pane[last+1:], "["+sessionName+"] ")
+	if !ok {
+		return false
+	}
+	// The 80-column fixture loses the window list to the right status.
+	if width == 80 && !strings.HasPrefix(status, "0:") {
+		return strings.Contains(status, "ctrl+s switch")
+	}
+	return strings.HasPrefix(status, "0:sh* ")
+}
 
 // shellPromptReady reports whether the last non-empty line of pane ends in a
 // shell prompt marker.

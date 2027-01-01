@@ -70,3 +70,36 @@ func TestForkRowWaiting(t *testing.T) {
 		t.Error("a frame without the fork row was accepted")
 	}
 }
+
+func TestOuterShellReady(t *testing.T) {
+	const status = "[agentdeck_shell-live_abcd] ch · ctrl+s switch │ 📁 shell-live | shell-live"
+	const notice = "agent-deck: new installs now start with safer defaults. This install already"
+	for _, width := range []int{120, 200} {
+		for _, name := range []string{"0:clear*", "0:other*", "0:sh*"} {
+			pane := "$\n[agentdeck_shell-live_abcd] " + name + " ctrl+q detach"
+			if outerShellReady(pane, "agentdeck_shell-live_abcd", width) != (name == "0:sh*") {
+				t.Errorf("unexpected readiness at width %d for %q", width, name)
+			}
+			if outerShellReady(pane, "agentdeck_shell-live_other", width) {
+				t.Error("accepted a different session with the same title")
+			}
+		}
+		if outerShellReady("$\n"+status, "agentdeck_shell-live_abcd", width) {
+			t.Errorf("missing window name accepted at width %d", width)
+		}
+	}
+	for _, tc := range []struct {
+		pane  string
+		ready bool
+	}{
+		{"", false}, {notice, false}, {"$\n", false}, {notice + "\n$\n" + status, false}, {"export AGENTDECK_INSTANCE_ID=example\n$\n" + status, false},
+		{"$\n[agentdeck_other_abcd] 0:sh* ctrl+q detach", false},
+		{"$\n[agentdeck_shell-live_abcd] 0:clear* ctrl+q detach", false},
+		{"$\n[agentdeck_shell-live_abcd] 0:other* ctrl+q detach", false},
+		{"$\n\n" + status + "\n", true}, {"host:shell-live root# \n\n[agentdeck_shell-live_abcd] 0:sh* ctrl+q detach · ctrl+s switch │ 📁 shell-live | shell-live", true},
+	} {
+		if outerShellReady(tc.pane, "agentdeck_shell-live_abcd", 80) != tc.ready {
+			t.Errorf("outer pane %q, want ready=%v", tc.pane, tc.ready)
+		}
+	}
+}
