@@ -65,15 +65,17 @@ type SessionStarter interface {
 
 // PassResult summarizes one ReconcileOnce sweep for a single profile.
 type PassResult struct {
-	BootID         string `json:"boot_id"`
-	Enabled        int    `json:"enabled"`
-	AlreadyRunning int    `json:"already_running"`
-	Started        int    `json:"started"`
-	Queued         int    `json:"queued,omitempty"`
-	Failed         int    `json:"failed"`
-	Retryable      int    `json:"retryable,omitempty"`
-	Skipped        int    `json:"skipped"`
-	RetryExhausted int    `json:"retry_exhausted"`
+	BootID         string   `json:"boot_id"`
+	Enabled        int      `json:"enabled"`
+	AlreadyRunning int      `json:"already_running"`
+	Started        int      `json:"started"`
+	Queued         int      `json:"queued,omitempty"`
+	AuthHeld       int      `json:"auth_held,omitempty"`
+	AuthHoldNotes  []string `json:"auth_hold_notes,omitempty"`
+	Failed         int      `json:"failed"`
+	Retryable      int      `json:"retryable,omitempty"`
+	Skipped        int      `json:"skipped"`
+	RetryExhausted int      `json:"retry_exhausted"`
 }
 
 // Reconciler enforces opt-in, once-per-boot startup for a profile's Store.
@@ -228,6 +230,7 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 	log := r.logger()
 	maxAttempts := r.maxAttempts()
 	retryInterval := r.retryInterval()
+	var firstErr error
 
 	for _, id := range pendingIDs {
 		if err := ctx.Err(); err != nil {
@@ -290,15 +293,31 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 			continue
 		}
 
+		// Automatic restarts cannot fix broken credentials and race rotating
+		// refresh tokens, so skip auth-held sessions and report the remedy.
+		if sess.AuthHeld {
+			res.Skipped++
+			res.AuthHeld++
+			res.AuthHoldNotes = append(res.AuthHoldNotes, formatAuthHoldNote(id, sess.Title, sess.AuthRemedy))
+			log.Warn("autostart_skipped_auth_hold",
+				slog.String("session_id", id),
+				slog.String("title", sess.Title),
+				slog.String("remedy", sess.AuthRemedy),
+			)
+			continue
+		}
+
 		prev := ledger.Attempts[token]
 		if prev.Count >= maxAttempts {
 			res.RetryExhausted++
 			continue
 		}
-		if prev.Count > 0 && r.now().Sub(prev.When) < retryInterval {
-			res.Skipped++
-			res.Retryable++
-			continue
+		if prev.Count > 0 {
+			if elapsed := r.now().Sub(prev.When); elapsed >= 0 && elapsed < retryInterval {
+				res.Skipped++
+				res.Retryable++
+				continue
+			}
 		}
 
 		// Re-read the session's live/persisted state right before spawning when
@@ -312,7 +331,20 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 				continue
 			}
 			if refreshErr != nil {
-				return res, fmt.Errorf("refresh session %q before start: %w", id, refreshErr)
+				if ctx.Err() != nil {
+					return res, ctx.Err()
+				}
+				log.Warn("autostart_session_refresh_failed",
+					slog.String("session_id", id),
+					slog.String("title", sess.Title),
+					slog.String("error", refreshErr.Error()),
+				)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("refresh session %q before start: %w", id, refreshErr)
+				}
+				res.Skipped++
+				res.Retryable++
+				continue
 			}
 			if !exists || fresh.ID != id || fresh.Remote || fresh.Archived || fresh.Queued || fresh.ForeignServer {
 				res.Skipped++
@@ -336,6 +368,17 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 				log.Info("autostart_skipped_deliberately_stopped",
 					slog.String("session_id", id),
 					slog.String("title", fresh.Title),
+				)
+				continue
+			}
+			if fresh.AuthHeld {
+				res.Skipped++
+				res.AuthHeld++
+				res.AuthHoldNotes = append(res.AuthHoldNotes, formatAuthHoldNote(id, fresh.Title, fresh.AuthRemedy))
+				log.Warn("autostart_skipped_auth_hold",
+					slog.String("session_id", id),
+					slog.String("title", fresh.Title),
+					slog.String("remedy", fresh.AuthRemedy),
 				)
 				continue
 			}
@@ -466,7 +509,21 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 		}
 	}
 
-	return res, nil
+	return res, firstErr
+}
+
+func formatAuthHoldNote(id, title, remedy string) string {
+	label := strings.TrimSpace(title)
+	if label == "" {
+		label = id
+	} else if id != "" {
+		label = fmt.Sprintf("%s (%s)", label, id)
+	}
+	remedy = strings.TrimSpace(remedy)
+	if remedy == "" {
+		remedy = "credentials need attention; run /login (or repair credentials), then restart manually"
+	}
+	return fmt.Sprintf("%s: %s", label, remedy)
 }
 
 // RunBootPass executes a bounded once-per-boot reconciliation pass. When step

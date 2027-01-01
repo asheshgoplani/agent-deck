@@ -138,6 +138,7 @@ func TestAutostartInCappedGroupWithRealBinary(t *testing.T) {
 			if got := status(second); got == "queued" || got == "running" {
 				t.Fatalf("a refused autostart left status %v", got)
 			}
+			run(0, "session", "stop", first, "--json")
 		})
 	}
 }

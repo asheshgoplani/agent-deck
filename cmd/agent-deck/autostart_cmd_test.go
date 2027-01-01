@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/autostart"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -53,13 +54,30 @@ func TestWriteAutostartTableDisplayWidth(t *testing.T) {
 		{ID: "s2", Title: strings.Repeat("a", 60), Enabled: false, Session: "stopped", BootState: "-"},
 	}
 	var buf bytes.Buffer
-	writeAutostartTable(&buf, rows)
+	if err := writeAutostartTable(&buf, rows); err != nil {
+		t.Fatalf("writeAutostartTable: %v", err)
+	}
 	out := buf.String()
 	if !strings.Contains(out, "AUTOSTART") || !strings.Contains(out, "日本語セッション名") {
 		t.Fatalf("unexpected table output:\n%s", out)
 	}
 	if !strings.Contains(out, "...") {
 		t.Fatalf("expected long title to be truncated with ellipsis:\n%s", out)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestWriteAutostartTablePropagatesWriteError(t *testing.T) {
+	wantErr := errors.New("broken pipe")
+	if err := writeAutostartTable(failingWriter{err: wantErr}, nil); !errors.Is(err, wantErr) {
+		t.Fatalf("empty rows err = %v, want %v", err, wantErr)
+	}
+	rows := []autostart.Row{{ID: "s1", Title: "desk", Enabled: true, Session: "running", BootState: "handled"}}
+	if err := writeAutostartTable(failingWriter{err: wantErr}, rows); !errors.Is(err, wantErr) {
+		t.Fatalf("non-empty rows err = %v, want %v", err, wantErr)
 	}
 }
 
@@ -192,6 +210,13 @@ func TestParseSessionStartOutcome(t *testing.T) {
 			stderr: "Error: session 'pm' is already running\n",
 			runErr: errors.New("exit status 1"),
 			want:   autostart.StartOutcomeAlreadyRunning,
+		},
+		{
+			name:    "spawn_unverified_is_uncertain",
+			stdout:  `{"success":false,"reason":"spawn_unverified","error":"failed to start session: probe timed out"}`,
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeUncertain,
+			wantErr: true,
 		},
 		{
 			name:    "timeout",
@@ -458,6 +483,8 @@ func TestHandleAutostartEnableStoppedSessionNotesManualStart(t *testing.T) {
 	inst := session.NewInstance("stopped-desk", tmp)
 	inst.Tool = "shell"
 	inst.Status = session.StatusStopped
+	inst.MarkManuallyStopped()
+	t.Cleanup(inst.ClearManualStop)
 	instances := []*session.Instance{inst}
 	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
 		t.Fatalf("SaveWithGroups: %v", err)
@@ -973,8 +1000,10 @@ func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
 		t.Fatalf("SaveWithGroups: %v", err)
 	}
 
-	// Simulate a concurrent `session stop` committing StatusStopped after the
-	// autostart pass loaded its stale running snapshot.
+	// Simulate a concurrent `session stop` committing StatusStopped and the
+	// durable manual-stop marker after the autostart pass loaded its stale running snapshot.
+	inst.MarkManuallyStopped()
+	t.Cleanup(inst.ClearManualStop)
 	applied, err := storage.GetDB().WriteStatusIfCurrent(inst.ID, string(session.StatusRunning), string(session.StatusStopped), inst.Tool)
 	if err != nil || !applied {
 		t.Fatalf("simulate concurrent stop: applied=%v err=%v", applied, err)
@@ -1017,6 +1046,7 @@ func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
 func TestShouldDropClaudeConfigDirPrecedence(t *testing.T) {
 	cfgHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("AGENTDECK_PROFILE", "")
 	cfgDir := filepath.Join(cfgHome, "agent-deck")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
@@ -1054,5 +1084,202 @@ func TestShouldDropClaudeConfigDirPrecedence(t *testing.T) {
 	}
 	if !shouldDropClaudeConfigDir("other") {
 		t.Fatal("expected global [claude].config_dir to drop ambient CLAUDE_CONFIG_DIR")
+	}
+
+	// Cross-profile invocation drops ambient CLAUDE_CONFIG_DIR even when config.toml is empty.
+	if err := os.WriteFile(cfgPath, []byte(""), 0o644); err != nil {
+		t.Fatalf("write empty config: %v", err)
+	}
+	t.Setenv("AGENTDECK_PROFILE", "work")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/work-claude")
+	if !shouldDropClaudeConfigDir("demo") {
+		t.Fatal("expected cross-profile AGENTDECK_PROFILE to drop ambient CLAUDE_CONFIG_DIR")
+	}
+	if shouldDropClaudeConfigDir("work") {
+		t.Fatal("expected same-profile AGENTDECK_PROFILE to preserve ambient CLAUDE_CONFIG_DIR when config is empty")
+	}
+}
+
+func TestLoadAutostartOpenCodeStoppedByDaemonIsEligible(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	inst := session.NewInstance("opencode-after-reboot", tmp)
+	inst.Tool = "opencode"
+	// Simulate the notify daemon observing the gone OpenCode pane after reboot
+	// and persisting StatusStopped WITHOUT a manual-stop marker.
+	inst.Status = session.StatusStopped
+	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	t.Cleanup(inst.ClearManualStop)
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		_ = storage.Close()
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.Close()
+
+	sessions, err := loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions: %v", err)
+	}
+	info := sessions[inst.ID]
+	if info.DeliberatelyStopped {
+		t.Fatalf("expected OpenCode session classified stopped by daemon to remain eligible, got %+v", info)
+	}
+
+	// Now record an actual manual stop; autostart must treat it as deliberate.
+	inst.MarkManuallyStopped()
+	sessions, err = loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions after manual stop: %v", err)
+	}
+	if !sessions[inst.ID].DeliberatelyStopped {
+		t.Fatalf("expected manually stopped OpenCode session to be skipped, got %+v", sessions[inst.ID])
+	}
+}
+
+func TestHandleAutostartRunSkipsAuthHeldSession(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	inst := session.NewInstance("auth-held-claude", tmp)
+	inst.Tool = "claude"
+	inst.Status = session.StatusError
+	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		_ = storage.Close()
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.Close()
+
+	dataDir, err := agentpaths.DataDir()
+	if err != nil {
+		t.Fatalf("DataDir: %v", err)
+	}
+	holdDir := filepath.Join(dataDir, "runtime", "auth-hold")
+	if err := os.MkdirAll(holdDir, 0o700); err != nil {
+		t.Fatalf("mkdir auth-hold: %v", err)
+	}
+	holdPath := filepath.Join(holdDir, inst.ID+".json")
+	t.Cleanup(func() { _ = os.Remove(holdPath) })
+	rec := session.AuthHoldRecord{
+		InstanceID: inst.ID,
+		Tool:       "claude",
+		Reason:     session.AuthHoldReasonDeath,
+		Evidence:   "API Error: 401",
+		Timestamp:  time.Now().Unix(),
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(holdPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = captureStdout(t, func() {
+		handleAutostart(profile, []string{"enable", "auth-held-claude", "--json"})
+	})
+
+	origBoot := autostartBootIDFunc
+	t.Cleanup(func() { autostartBootIDFunc = origBoot })
+	autostartBootIDFunc = func() (string, error) { return "boot-auth-hold", nil }
+
+	origCmd := autostartCommandContext
+	t.Cleanup(func() { autostartCommandContext = origCmd })
+	started := false
+	autostartCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		started = true
+		return exec.CommandContext(ctx, name, args...)
+	}
+
+	out := captureStdout(t, func() {
+		handleAutostart(profile, []string{"run", "--once", "--json"})
+	})
+	if started {
+		t.Fatal("expected auth-held session not to invoke session start")
+	}
+	var resp struct {
+		Success  bool                            `json:"success"`
+		Profiles map[string]autostart.PassResult `json:"profiles"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("unmarshal run output (%q): %v", out, err)
+	}
+	got := resp.Profiles[profile]
+	if got.AuthHeld != 1 || got.Started != 0 || got.Failed != 0 {
+		t.Fatalf("unexpected pass result for auth-held session: %+v", got)
+	}
+	if len(got.AuthHoldNotes) != 1 || !strings.Contains(got.AuthHoldNotes[0], "/login") {
+		t.Fatalf("expected auth hold note naming /login, got %v", got.AuthHoldNotes)
+	}
+}
+
+func TestPersistStaleRunningRejectsTmuxRouteMismatch(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	defer func() { _ = storage.Close() }()
+
+	inst := session.NewInstance("rebound-session", tmp)
+	inst.Tool = "shell"
+	inst.Status = session.StatusRunning
+	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enable(inst.ID, map[string]autostart.SessionInfo{
+		inst.ID: {ID: inst.ID, Title: inst.Title},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	selection, err := (cliAutostartProvider{profile: profile, store: store}).selection()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a concurrent tmux rebind changing the persisted tmux_session name
+	// after the in-memory Instance was loaded.
+	if _, err := storage.GetDB().DB().Exec(`UPDATE instances SET tmux_session = ? WHERE id = ?`, "agentdeck_rebound_new", inst.ID); err != nil {
+		t.Fatalf("update tmux_session: %v", err)
+	}
+
+	origProbe := autostartProbeSessionFn
+	t.Cleanup(func() { autostartProbeSessionFn = origProbe })
+	probed := false
+	autostartProbeSessionFn = func(*session.Instance) (bool, error) {
+		probed = true
+		return false, nil
+	}
+
+	inst.Status = session.StatusError
+	concurrent, err := persistStaleRunningIfCurrent(storage, []*session.Instance{inst}, selection)
+	if err != nil {
+		t.Fatalf("persistStaleRunningIfCurrent: %v", err)
+	}
+	if !concurrent {
+		t.Fatal("expected concurrent=true when DB tmux_session changed")
+	}
+	if probed {
+		t.Fatal("expected probe to be skipped on tmux route mismatch")
 	}
 }

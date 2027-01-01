@@ -48,6 +48,8 @@ type SessionInfo struct {
 	Queued              bool
 	Remote              bool
 	DeliberatelyStopped bool
+	AuthHeld            bool
+	AuthRemedy          string
 }
 
 // Entry records one opted-in session in enabled.json.
@@ -391,7 +393,14 @@ func (s *Store) Disable(ref string, sessions map[string]SessionInfo) (DisableRes
 		}
 		if wasEnabled {
 			delete(enabled, id)
-			if err := s.WriteRegistry(enabled); err != nil {
+			if len(enabled) == 0 {
+				if err := removeIfExists(s.RegistryPath()); err != nil {
+					return fmt.Errorf("remove autostart registry: %w", err)
+				}
+				if err := removeIfExists(s.LedgerPath()); err != nil {
+					return fmt.Errorf("remove autostart boot ledger: %w", err)
+				}
+			} else if err := s.WriteRegistry(enabled); err != nil {
 				return err
 			}
 		}
@@ -456,6 +465,8 @@ func BuildRows(sessions map[string]SessionInfo, enabled map[string]Entry, ledger
 				bootState = "handled"
 			case sess.DeliberatelyStopped && !sess.Exists:
 				bootState = "stopped (manual)"
+			case sess.AuthHeld && !sess.Exists:
+				bootState = "auth-hold"
 			case sameBoot:
 				if att, ok := ledger.Attempts[entry.Token]; ok && att.Count > 0 {
 					attempts = att.Count
@@ -563,4 +574,11 @@ func IsWorkerScratchPath(p string) bool {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -783,5 +784,148 @@ func TestRunLoopSingleInstanceAndCleanStop(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("first RunLoop returned error on cancel: %v", err)
+	}
+}
+
+func TestReconcilerSkipsAuthHeldAndReportsRemedy(t *testing.T) {
+	remedy := "the agent exited because it could not authenticate — run /login, then press R to restart."
+	for _, stage := range []string{"list", "refresh"} {
+		t.Run(stage, func(t *testing.T) {
+			store := NewStore(t.TempDir())
+			plain := SessionInfo{ID: "s1", Title: "claude-desk", Status: "error"}
+			held := plain
+			held.AuthHeld = true
+			held.AuthRemedy = remedy
+			initial := map[string]SessionInfo{"s1": plain}
+			fresh := map[string]SessionInfo{"s1": plain}
+			if stage == "list" {
+				initial["s1"] = held
+			} else {
+				fresh["s1"] = held
+			}
+			entry, err := store.Enable("s1", initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			starter := &fakeStarter{}
+			rec := &Reconciler{
+				Store:    store,
+				Provider: &refreshStopProvider{initial: initial, fresh: fresh},
+				Starter:  starter,
+				BootID:   func() (string, error) { return "boot-auth", nil },
+			}
+			res, err := rec.ReconcileOnce(context.Background())
+			if err != nil {
+				t.Fatalf("ReconcileOnce: %v", err)
+			}
+			if res.AuthHeld != 1 || res.Skipped != 1 || res.Started != 0 || res.Retryable != 0 || len(starter.calls) != 0 {
+				t.Fatalf("auth-held session not skipped cleanly: res=%+v calls=%v", res, starter.calls)
+			}
+			if len(res.AuthHoldNotes) != 1 || !strings.Contains(res.AuthHoldNotes[0], "claude-desk") || !strings.Contains(res.AuthHoldNotes[0], "/login") {
+				t.Fatalf("unexpected AuthHoldNotes: %v", res.AuthHoldNotes)
+			}
+			ledger, err := store.ReadLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ledger.Handled[entry.Token] {
+				t.Fatal("auth-held session must not be marked handled in boot ledger")
+			}
+		})
+	}
+}
+
+func TestReconcilerRetriesImmediatelyWhenClockStepsBackwards(t *testing.T) {
+	store := NewStore(t.TempDir())
+	sessions := map[string]SessionInfo{
+		"s1": {ID: "s1", Title: "desk", Status: "error"},
+	}
+	if _, err := store.Enable("s1", sessions); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	attempts := 0
+	starter := &fakeStarter{
+		fn: func(string) (StartOutcome, error) {
+			attempts++
+			if attempts == 1 {
+				return StartOutcomeFailed, errors.New("transient failure")
+			}
+			return StartOutcomeStarted, nil
+		},
+	}
+	rec := &Reconciler{
+		Store:         store,
+		Provider:      &fakeProvider{sessions: sessions},
+		Starter:       starter,
+		BootID:        func() (string, error) { return "boot-clock", nil },
+		Now:           func() time.Time { return now },
+		RetryInterval: 5 * time.Minute,
+		MaxAttempts:   3,
+	}
+
+	res1, err := rec.ReconcileOnce(context.Background())
+	if err != nil || res1.Failed != 1 || res1.Retryable != 1 {
+		t.Fatalf("first pass: res=%+v err=%v", res1, err)
+	}
+
+	// Simulate NTP stepping the wall clock backwards after the failed attempt.
+	now = now.Add(-10 * time.Minute)
+	res2, err := rec.ReconcileOnce(context.Background())
+	if err != nil || res2.Started != 1 || len(starter.calls) != 2 {
+		t.Fatalf("expected immediate retry after backwards clock step: res=%+v calls=%v err=%v", res2, starter.calls, err)
+	}
+}
+
+type perSessionRefreshErrProvider struct {
+	sessions map[string]SessionInfo
+	failID   string
+	err      error
+}
+
+func (p *perSessionRefreshErrProvider) ListLocalSessions(_ context.Context) (map[string]SessionInfo, error) {
+	return p.sessions, nil
+}
+
+func (p *perSessionRefreshErrProvider) RefreshSession(_ context.Context, id string) (SessionInfo, bool, error) {
+	if id == p.failID {
+		return SessionInfo{}, false, p.err
+	}
+	s, ok := p.sessions[id]
+	return s, ok, nil
+}
+
+func TestReconcilerContinuesAfterPerSessionRefreshError(t *testing.T) {
+	store := NewStore(t.TempDir())
+	sessions := map[string]SessionInfo{
+		"a": {ID: "a", Title: "alpha", Status: "error"},
+		"b": {ID: "b", Title: "beta", Status: "error"},
+	}
+	if _, err := store.Enable("a", sessions); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enable("b", sessions); err != nil {
+		t.Fatal(err)
+	}
+	starter := &fakeStarter{}
+	rec := &Reconciler{
+		Store: store,
+		Provider: &perSessionRefreshErrProvider{
+			sessions: sessions,
+			failID:   "a",
+			err:      errors.New("probe timeout"),
+		},
+		Starter: starter,
+		BootID:  func() (string, error) { return "boot-refresh-err", nil },
+	}
+	res, err := rec.ReconcileOnce(context.Background())
+	if err == nil {
+		t.Fatal("expected refresh error to be returned")
+	}
+	if res.Started != 1 || res.Skipped != 1 || res.Retryable != 1 {
+		t.Fatalf("expected healthy sibling to start while failed refresh stays retryable: res=%+v", res)
+	}
+	if len(starter.calls) != 1 || starter.calls[0] != "b" {
+		t.Fatalf("starter.calls = %v, want [b]", starter.calls)
 	}
 }

@@ -2837,6 +2837,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			return nil
 		}
 		i.Status = StatusRunning
+		i.ClearManualStop()
 	}
 
 	// Session exists - clear error check timestamp

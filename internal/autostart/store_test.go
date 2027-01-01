@@ -184,11 +184,13 @@ func TestBuildRows(t *testing.T) {
 		"s3": {ID: "s3", Title: "Gamma", Status: "idle"},
 		"s4": {ID: "s4", Title: "Remote", Status: "running", Remote: true},
 		"s5": {ID: "s5", Title: "ManualStop", Status: "stopped", DeliberatelyStopped: true},
+		"s6": {ID: "s6", Title: "AuthHeld", Status: "error", AuthHeld: true, AuthRemedy: "run /login"},
 	}
 	enabled := map[string]Entry{
 		"s1": {Title: "Beta", Token: "t1"},
 		"s2": {Title: "alpha", Token: "t2"},
 		"s5": {Title: "ManualStop", Token: "t5"},
+		"s6": {Title: "AuthHeld", Token: "t6"},
 		"s9": {Title: "Deleted", Token: "t9"},
 	}
 	ledger := Ledger{
@@ -200,10 +202,10 @@ func TestBuildRows(t *testing.T) {
 	}
 
 	rows := BuildRows(sessions, enabled, ledger, "boot-a", 3)
-	if len(rows) != 5 {
-		t.Fatalf("len(rows) = %d, want 5 (remote excluded, deleted included)", len(rows))
+	if len(rows) != 6 {
+		t.Fatalf("len(rows) = %d, want 6 (remote excluded, deleted included)", len(rows))
 	}
-	// Sorted case-insensitively: alpha, Beta, Deleted, Gamma, ManualStop.
+	// Sorted case-insensitively: alpha, AuthHeld, Beta, Deleted, Gamma, ManualStop.
 	want := []struct {
 		id        string
 		enabled   bool
@@ -211,6 +213,7 @@ func TestBuildRows(t *testing.T) {
 		bootState string
 	}{
 		{"s2", true, "error", "retry-limit (3/3)"},
+		{"s6", true, "error", "auth-hold"},
 		{"s1", true, "running", "handled"},
 		{"s9", true, "missing", "missing"},
 		{"s3", false, "idle", "-"},
@@ -221,5 +224,41 @@ func TestBuildRows(t *testing.T) {
 		if got.ID != w.id || got.Enabled != w.enabled || got.Session != w.session || got.BootState != w.bootState {
 			t.Errorf("row[%d] = %+v, want %+v", i, got, w)
 		}
+	}
+}
+
+func TestStoreDisableLastRemovesStateFiles(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "autostart"))
+	sessions := map[string]SessionInfo{
+		"s1": {ID: "s1", Title: "one", Status: "running"},
+		"s2": {ID: "s2", Title: "two", Status: "running"},
+	}
+	if _, err := store.Enable("one", sessions); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enable("two", sessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteLedger(Ledger{BootID: "boot-1", Handled: map[string]bool{"tok": true}, Attempts: map[string]Attempt{}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Disabling one of two keeps enabled.json and boot-state.json intact.
+	if _, err := store.Disable("one", sessions); err != nil {
+		t.Fatal(err)
+	}
+	if !store.HasRegistry() || !fileExists(store.LedgerPath()) {
+		t.Fatal("expected registry and ledger to remain while another session is enabled")
+	}
+
+	// Disabling the last session removes both enabled.json and boot-state.json.
+	if _, err := store.Disable("two", sessions); err != nil {
+		t.Fatal(err)
+	}
+	if store.HasRegistry() {
+		t.Fatalf("expected %s to be removed after disabling last session", store.RegistryPath())
+	}
+	if fileExists(store.LedgerPath()) {
+		t.Fatalf("expected %s to be removed after disabling last session", store.LedgerPath())
 	}
 }

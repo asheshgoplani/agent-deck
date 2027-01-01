@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -281,7 +282,16 @@ func persistStaleRunningIfCurrent(storage *session.Storage, stale []*session.Ins
 		if err != nil {
 			return false, fmt.Errorf("read session %s before tmux probe: %w", inst.ID, err)
 		}
-		if row.Status != string(session.StatusRunning) || row.Tool != inst.Tool {
+		var tmuxName string
+		tmuxSocket := inst.TmuxSocketName
+		if ts := inst.GetTmuxSession(); ts != nil {
+			tmuxName = ts.Name
+			if ts.SocketName != "" || tmuxSocket == "" {
+				tmuxSocket = ts.SocketName
+			}
+		}
+		if row.Status != string(session.StatusRunning) || row.Tool != inst.Tool ||
+			row.TmuxSession != tmuxName || row.TmuxSocketName != tmuxSocket {
 			concurrent = true
 			continue
 		}
@@ -344,14 +354,12 @@ func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, boo
 	if strings.TrimSpace(inst.SSHHost) != "" {
 		return autostart.SessionInfo{ID: inst.ID, Title: inst.Title, Remote: true}, false
 	}
-	// Inspect persisted status before UpdateStatus() so a deliberate stop
-	// (StatusStopped) or clean exit hook stays distinct from a reboot/crash.
 	storedStatus := inst.Status
-	deliberatelyStopped := storedStatus == session.StatusStopped || inst.HookRecordsCleanExit()
 
 	_ = inst.UpdateStatus()
 	exists := autostartExistsFn(inst)
 	foreignServer := autostartForeignServerFn(inst)
+	deliberatelyStopped := inst.IsManuallyStopped() || inst.HookRecordsCleanExit()
 	staleRunning := storedStatus == session.StatusRunning && !exists && !foreignServer
 	if staleRunning {
 		if deliberatelyStopped {
@@ -360,6 +368,7 @@ func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, boo
 			inst.Status = session.StatusError
 		}
 	}
+	authHeld, authRemedy := inst.IsAuthHeld()
 	return autostart.SessionInfo{
 		ID:                  inst.ID,
 		Title:               inst.Title,
@@ -370,6 +379,8 @@ func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, boo
 		Queued:              inst.Status == session.StatusQueued,
 		Remote:              false,
 		DeliberatelyStopped: deliberatelyStopped,
+		AuthHeld:            authHeld,
+		AuthRemedy:          authRemedy,
 	}, staleRunning
 }
 
@@ -419,13 +430,15 @@ func handleAutostartList(profile string, args []string) {
 		}
 		return
 	}
-	writeAutostartTable(os.Stdout, rows)
+	if err := writeAutostartTable(os.Stdout, rows); err != nil {
+		failAutostart(out, fmt.Errorf("write autostart table: %w", err))
+	}
 }
 
-func writeAutostartTable(w io.Writer, rows []autostart.Row) {
+func writeAutostartTable(w io.Writer, rows []autostart.Row) error {
 	if len(rows) == 0 {
-		fmt.Fprintln(w, "No local sessions found.")
-		return
+		_, err := fmt.Fprintln(w, "No local sessions found.")
+		return err
 	}
 	const maxNameWidth = 40
 	nameWidth := runewidth.StringWidth("NAME")
@@ -435,15 +448,20 @@ func writeAutostartTable(w io.Writer, rows []autostart.Row) {
 			nameWidth = dw
 		}
 	}
-	fmt.Fprintf(w, "%s  %-9s  %-10s  %s\n", padRightWidth("NAME", nameWidth), "AUTOSTART", "SESSION", "BOOT")
+	if _, err := fmt.Fprintf(w, "%s  %-9s  %-10s  %s\n", padRightWidth("NAME", nameWidth), "AUTOSTART", "SESSION", "BOOT"); err != nil {
+		return err
+	}
 	for _, r := range rows {
 		display := truncateWidth(termtext.Clean(r.Title), maxNameWidth)
 		flagStr := "off"
 		if r.Enabled {
 			flagStr = "on"
 		}
-		fmt.Fprintf(w, "%s  %-9s  %-10s  %s\n", padRightWidth(display, nameWidth), flagStr, r.Session, r.BootState)
+		if _, err := fmt.Fprintf(w, "%s  %-9s  %-10s  %s\n", padRightWidth(display, nameWidth), flagStr, r.Session, r.BootState); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func padRightWidth(s string, width int) string {
@@ -484,9 +502,14 @@ func handleAutostartEnable(profile string, args []string) {
 		msg = fmt.Sprintf("Autostart already enabled for %q (%s)", termtext.Clean(res.Title), res.ID)
 	}
 	var note string
-	if info, ok := sessions[res.ID]; ok && info.DeliberatelyStopped && !info.Exists {
-		note = "session is currently stopped and stays off across reboots until started manually"
-		msg += "\nNote: " + note
+	if info, ok := sessions[res.ID]; ok && !info.Exists {
+		if info.DeliberatelyStopped {
+			note = "session is currently stopped and stays off across reboots until started manually"
+			msg += "\nNote: " + note
+		} else if info.AuthHeld {
+			note = fmt.Sprintf("session is currently on auth hold and will be skipped until credentials are repaired (%s)", info.AuthRemedy)
+			msg += "\nNote: " + note
+		}
 	}
 	data := map[string]interface{}{
 		"success": true, "profile": resolvedProfile, "id": res.ID,
@@ -620,12 +643,29 @@ func handleAutostartRun(profile string, args []string) {
 			out.Success("", map[string]interface{}{"success": true, "profiles": results})
 			return
 		}
-		var started, already, queued, failed int
+		var started, already, queued, authHeld, failed int
+		var authNotes []string
 		for _, r := range results {
-			started, already, queued, failed = started+r.Started, already+r.AlreadyRunning, queued+r.Queued, failed+r.Failed
+			started += r.Started
+			already += r.AlreadyRunning
+			queued += r.Queued
+			authHeld += r.AuthHeld
+			failed += r.Failed
+			authNotes = append(authNotes, r.AuthHoldNotes...)
 		}
+		sort.Strings(authNotes)
+		for _, note := range authNotes {
+			fmt.Fprintf(os.Stderr, "Autostart skipped (auth hold): %s\n", termtext.Clean(note))
+		}
+		var extras []string
 		if queued > 0 {
-			fmt.Printf("Autostart pass complete: started=%d already_running=%d queued=%d failed=%d\n", started, already, queued, failed)
+			extras = append(extras, fmt.Sprintf("queued=%d", queued))
+		}
+		if authHeld > 0 {
+			extras = append(extras, fmt.Sprintf("auth_held=%d", authHeld))
+		}
+		if len(extras) > 0 {
+			fmt.Printf("Autostart pass complete: started=%d already_running=%d %s failed=%d\n", started, already, strings.Join(extras, " "), failed)
 		} else {
 			fmt.Printf("Autostart pass complete: started=%d already_running=%d failed=%d\n", started, already, failed)
 		}
@@ -654,14 +694,25 @@ func handleAutostartRun(profile string, args []string) {
 
 	// Default once-per-boot pass: runs immediately and retries only retryable
 	// failures up to --max-attempts, then exits cleanly.
+	printedAuthNotes := make(map[string]bool)
 	err := autostart.RunBootPass(ctx, *retry, *maxAttempts, log, func(passCtx context.Context) (bool, error) {
 		results, stepErr := reconcile(passCtx)
 		retryable := false
+		var newNotes []string
 		for _, r := range results {
 			if r.Retryable > 0 {
 				retryable = true
-				break
 			}
+			for _, note := range r.AuthHoldNotes {
+				if !printedAuthNotes[note] {
+					printedAuthNotes[note] = true
+					newNotes = append(newNotes, note)
+				}
+			}
+		}
+		sort.Strings(newNotes)
+		for _, note := range newNotes {
+			fmt.Fprintf(os.Stderr, "Autostart skipped (auth hold): %s\n", termtext.Clean(note))
 		}
 		return retryable, stepErr
 	})
@@ -740,11 +791,17 @@ type cliAutostartStarter struct {
 
 // shouldDropClaudeConfigDir reports whether autostart should strip an ambient
 // CLAUDE_CONFIG_DIR before invoking `session start` for profile so config.toml
-// (profile or global) always wins and a worker-scratch path never leaks in.
+// (profile or global) always wins, cross-profile invocations do not inherit a
+// different profile's account dir, and a worker-scratch path never leaks in.
 func shouldDropClaudeConfigDir(profile string) bool {
-	if envDir := os.Getenv("CLAUDE_CONFIG_DIR"); envDir == "" {
+	envDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if envDir == "" {
 		return false
-	} else if autostart.IsWorkerScratchPath(envDir) {
+	}
+	if autostart.IsWorkerScratchPath(envDir) {
+		return true
+	}
+	if callerProfile := strings.TrimSpace(os.Getenv("AGENTDECK_PROFILE")); callerProfile != "" && callerProfile != strings.TrimSpace(profile) {
 		return true
 	}
 	cfg, err := session.ReloadUserConfig()
@@ -769,6 +826,9 @@ func (s cliAutostartStarter) StartSession(ctx context.Context, id string) (autos
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = nil
 	drop := []string{"AGENTDECK_INSTANCE_ID", "AGENT_DECK_SESSION_ID", "AGENTDECK_PROFILE"}
+	if callerProfile := strings.TrimSpace(os.Getenv("AGENTDECK_PROFILE")); callerProfile != "" && callerProfile != strings.TrimSpace(s.profile) {
+		drop = append(drop, "AGENTDECK_ACCOUNT", "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+	}
 	if shouldDropClaudeConfigDir(s.profile) {
 		drop = append(drop, "CLAUDE_CONFIG_DIR")
 	}
@@ -792,6 +852,7 @@ func parseSessionStartOutcome(stdout, stderr []byte, runErr error) (autostart.St
 	var payload struct {
 		Success *bool  `json:"success"`
 		Status  string `json:"status"`
+		Reason  string `json:"reason"`
 		Error   string `json:"error"`
 	}
 	var exitErr *exec.ExitError
@@ -823,6 +884,15 @@ func parseSessionStartOutcome(stdout, stderr []byte, runErr error) (autostart.St
 	}
 	if low == "failed to save session state" || strings.HasPrefix(low, "failed to save session state:") {
 		return autostart.StartOutcomeSpawnedUnsaved, fmt.Errorf("session started but state save failed: %s", truncateWidth(termtext.Clean(errDetail), 200))
+	}
+	if parsed && strings.EqualFold(strings.TrimSpace(payload.Reason), "spawn_unverified") {
+		if runErr == nil {
+			runErr = errors.New("spawn verification inconclusive")
+		}
+		if errDetail != "" {
+			return autostart.StartOutcomeUncertain, fmt.Errorf("session start unverified: %w (%s)", runErr, truncateWidth(termtext.Clean(errDetail), 200))
+		}
+		return autostart.StartOutcomeUncertain, fmt.Errorf("session start unverified: %w", runErr)
 	}
 	if runErr == nil {
 		runErr = errors.New("missing valid success response")

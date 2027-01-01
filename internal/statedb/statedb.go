@@ -1696,11 +1696,12 @@ func (s *StateDB) WriteStatusIfCurrent(id, expected, status, tool string) (bool,
 
 // StatusSnapshot captures the persisted instance row before a live probe.
 type StatusSnapshot struct {
-	ID          string
-	Status      string
-	Tool        string
-	tmuxSession string
-	rest        string
+	ID             string
+	Status         string
+	Tool           string
+	TmuxSession    string
+	TmuxSocketName string
+	rest           string
 }
 
 // Keep the remaining instances columns together so the read and conditional
@@ -1708,7 +1709,7 @@ type StatusSnapshot struct {
 // including its SQLite storage class.
 const statusSnapshotRest = `json_array(
 	title, project_path, group_path, sort_order, command, wrapper,
-	tmux_socket_name, created_at, last_accessed, parent_session_id,
+	created_at, last_accessed, parent_session_id,
 	is_conductor, no_transition_notify, title_locked, worktree_path,
 	worktree_repo, worktree_branch, account, archived_at, auto_name,
 	auto_name_description, pin, last_sent_at, typeof(tool_data),
@@ -1718,9 +1719,9 @@ const statusSnapshotRest = `json_array(
 // ReadStatusSnapshot returns a zero snapshot when the instance is missing.
 func (s *StateDB) ReadStatusSnapshot(id string) (StatusSnapshot, error) {
 	var row StatusSnapshot
-	err := s.db.QueryRow(`SELECT id, status, tool, tmux_session, `+statusSnapshotRest+`
+	err := s.db.QueryRow(`SELECT id, status, tool, tmux_session, tmux_socket_name, `+statusSnapshotRest+`
 		FROM instances WHERE id = ?`, id).Scan(
-		&row.ID, &row.Status, &row.Tool, &row.tmuxSession, &row.rest,
+		&row.ID, &row.Status, &row.Tool, &row.TmuxSession, &row.TmuxSocketName, &row.rest,
 	)
 	if err == sql.ErrNoRows {
 		return StatusSnapshot{}, nil
@@ -1736,10 +1737,10 @@ func (s *StateDB) WriteStatusIfUnchanged(row StatusSnapshot, status string) (boo
 	err := withBusyRetry(func() error {
 		applied = false
 		res, err := s.db.Exec(writeStatusSQL+`
-			AND status = ? AND tool = ? AND tmux_session = ?
+			AND status = ? AND tool = ? AND tmux_session = ? AND tmux_socket_name = ?
 			AND `+statusSnapshotRest+` = ?`,
 			status, row.Tool, status, status, row.ID,
-			row.Status, row.Tool, row.tmuxSession, row.rest,
+			row.Status, row.Tool, row.TmuxSession, row.TmuxSocketName, row.rest,
 		)
 		if err != nil {
 			return err
@@ -1749,7 +1750,7 @@ func (s *StateDB) WriteStatusIfUnchanged(row StatusSnapshot, status string) (boo
 		return err
 	})
 	if err == nil && applied && row.Status != status && observe != nil {
-		observe(StatusChange{DBPath: s.path, ID: row.ID, TmuxSession: row.tmuxSession, From: row.Status, To: status, Tool: row.Tool, At: time.Now()})
+		observe(StatusChange{DBPath: s.path, ID: row.ID, TmuxSession: row.TmuxSession, From: row.Status, To: status, Tool: row.Tool, At: time.Now()})
 	}
 	return applied, err
 }

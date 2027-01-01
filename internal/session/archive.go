@@ -65,6 +65,7 @@ func (i *Instance) MarkStopped() {
 	i.stopRevision++
 	i.bumpAckLifecycleLocked() // an observed row or visit decided before the stop must not publish over it
 	i.clearAuthHoldLocked()
+	i.MarkManuallyStopped()
 	i.mu.Unlock()
 }
 

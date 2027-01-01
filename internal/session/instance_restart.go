@@ -450,6 +450,7 @@ func (i *Instance) killInternal(sync bool) error {
 	// 401 and was then stopped by hand would stay held, and the user's own
 	// `session restart` would be refused with only --force as a way through.
 	i.clearAuthHoldLocked()
+	i.MarkManuallyStopped()
 	i.mu.Unlock()
 	// (gen already bumped at the top of killInternal, before the tmux kill —
 	// see the comment there for why it must happen first, not here.)
