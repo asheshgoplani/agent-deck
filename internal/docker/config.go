@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -132,6 +133,14 @@ var blockedHostPrefixes = []string{
 	"/private/etc",
 	"/proc",
 	"/sys",
+}
+
+// blockedHomeDirs lists secret directory names relative to the user's home.
+var blockedHomeDirs = []string{
+	".gnupg",
+	".aws",
+	".azure",
+	".config",
 }
 
 // keychainEntry describes a macOS Keychain credential to extract.
@@ -319,6 +328,9 @@ func WithVolumeIgnores(dirs []string) ContainerConfigOption {
 // Both paths must be absolute. Host paths are resolved through EvalSymlinks to
 // prevent symlink-based blocklist bypass (e.g. /home/user/link → /var/run/docker.sock).
 // Host paths in blockedHostPaths and blockedHostPrefixes are rejected.
+// A resolved host path whose basename matches an entry in blockedHomeDirs
+// is rejected anywhere. Each listed directory under the user's home and its
+// descendants are blocked at both the original path and the resolved target.
 // Container paths in blockedContainerPaths and blockedContainerPrefixes
 // are rejected to prevent overwriting critical paths.
 // WithExtraVolumes logs a warning and skips mappings rejected by validateExtraVolume.
@@ -328,12 +340,8 @@ func WithExtraVolumes(volumes map[string]string) ContainerConfigOption {
 }
 
 // WithExtraROVolumes adds user-configured read-only bind mounts (host → container
-// path). It applies the same validation as WithExtraVolumes: both paths must be
-// absolute, host paths are resolved through EvalSymlinks to prevent symlink-based
-// blocklist bypass, host paths in blockedHostPaths and blockedHostPrefixes are
-// rejected, and container paths in blockedContainerPaths and blockedContainerPrefixes
-// are rejected. The mount is added with :ro, which prevents writes to the mounted
-// content but does not prevent the agent from reading it.
+// path). It uses the same validation as WithExtraVolumes. The :ro flag prevents
+// writes through this mount but still allows the agent to read its contents.
 //
 // Read-only protects the mount at the target path, not the files behind it: if
 // the same files are also reachable through another writable mount (the /workspace
@@ -374,6 +382,29 @@ func extraVolumesOption(volumes map[string]string, readOnly bool) ContainerConfi
 	}
 }
 
+func isBlockedHomePath(cleanHost, resolved string) bool {
+	// Block these basenames anywhere, and descendants of the home roots and their targets.
+	if slices.Contains(blockedHomeDirs, filepath.Base(resolved)) {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	for _, dir := range blockedHomeDirs {
+		root := filepath.Join(home, dir)
+		if isBlockedPrefix(cleanHost, []string{root}) {
+			return true
+		}
+		// The secret directory itself may link outside the home directory.
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err == nil && isBlockedPrefix(resolved, []string{resolvedRoot}) {
+			return true
+		}
+	}
+	return false
+}
+
 // validateExtraVolume validates one user-configured bind mount (host → container).
 // It returns the EvalSymlinks-resolved host path and the cleaned container path to
 // mount, or a non-empty rejectReason explaining why the mount was refused: an empty
@@ -406,9 +437,7 @@ func validateExtraVolume(host, container string) (resolvedHost, containerClean, 
 	if isBlockedPrefix(cleanHost, blockedHostPrefixes) || isBlockedPrefix(resolved, blockedHostPrefixes) {
 		return "", "", "host path is under a blocklisted prefix"
 	}
-	// Block home-relative secret directories.
-	base := filepath.Base(resolved)
-	if base == ".gnupg" || base == ".aws" || base == ".azure" || base == ".config" {
+	if isBlockedHomePath(cleanHost, resolved) {
 		return "", "", "host path is a home-relative secret directory"
 	}
 	if slices.Contains(blockedContainerPaths, cleanContainer) {
