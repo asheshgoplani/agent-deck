@@ -10,6 +10,24 @@
  * :root[data-theme="light"] or :root.light. Per-accent and per-density
  * overrides mirror the bundle's `[data-accent]` / `[data-density]` hooks. */
 
+/* Self-hosted Nerd Font icons (MesloLGS NF cut down to the glyphs Nerd Fonts
+ * added, sized for a terminal cell) so Powerline and Nerd Font glyphs render in
+ * the web terminal across desktop and mobile browsers, offline. unicode-range
+ * limits it to those code points (Private Use Area, plane 15 and the five IEC
+ * power symbols at U+23FB-23FE and U+2B58), so it never replaces a letter,
+ * digit or punctuation mark. Only the terminal names this family, so other
+ * pages never download it. The file name carries its content hash (served
+ * immutable): rename it when the font changes. Licence:
+ * static/fonts/LICENSE.txt. */
+@font-face {
+  font-family: 'MesloLGS NF Icons';
+  src: url('/static/fonts/MesloLGS-NF-Icons.2e5349c0.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+23FB-23FE, U+2B58, U+E0A0-F8FF, U+F0001-F1AF0;
+}
+
 :root {
   /* === Color palette: Tokyo Night (verbatim from bundle) === */
   --tn-bg:        #1a1b26;

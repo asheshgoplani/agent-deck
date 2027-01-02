@@ -54,6 +54,11 @@ function wsURLForSession(sessionId, token, ignoreSize) {
   return url.toString()
 }
 
+// The named text fonts are the list from before the icon font was bundled. The
+// icon face covers only Nerd Font code points (see its unicode-range), so it
+// can sit ahead of the generic family without touching any letter.
+const TERMINAL_FONT_FAMILY = "IBM Plex Mono, Menlo, Consolas, 'MesloLGS NF Icons', monospace"
+
 export function TerminalPanel({ visible = true } = {}) {
   const containerRef = useRef(null)
   const ctxRef = useRef(null)  // { terminal, fitAddon, ws, resizeObserver, controller, decoder, reconnectTimer, reconnectAttempt, wsReconnectEnabled, terminalAttached }
@@ -169,7 +174,7 @@ export function TerminalPanel({ visible = true } = {}) {
       convertEol: false,
       cursorBlink: !mobile,
       disableStdin: false,
-      fontFamily: 'IBM Plex Mono, Menlo, Consolas, monospace',
+      fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: 13,
       // Issue #1682: replaces xterm's built-in OSC-8 activate handler, which
       // confirms on every link. Ours skips the confirm for `[web]
@@ -286,6 +291,25 @@ export function TerminalPanel({ visible = true } = {}) {
           ctx.ws.send(JSON.stringify({ type: 'resize', cols, rows }))
         }
       }, delayMs)
+    }
+
+    // Once the self-hosted icon font has loaded, redraw: the WebGL renderer
+    // caches each glyph it rasterised, including the empty boxes drawn before
+    // the icons arrived. The face never supplies letters, so the cell size and
+    // the tmux size stay as they are. Await document.fonts.load() for this face
+    // alone, with an icon as the sample (unicode-range skips a face for the
+    // default sample, a space). document.fonts.ready is only the fallback: it
+    // also waits for the page's other webfonts, which may be slow or blocked,
+    // and can already be resolved during SPA navigation.
+    if (typeof document !== 'undefined' && document.fonts) {
+      const fontLoads = typeof document.fonts.load === 'function'
+        ? [document.fonts.load('13px "MesloLGS NF Icons"', '\ue0a0')]
+        : document.fonts.ready ? [document.fonts.ready] : []
+      Promise.allSettled(fontLoads).then(() => {
+        if (cancelled) return
+        terminal.clearTextureAtlas?.()
+        if (terminal.rows > 0) terminal.refresh?.(0, terminal.rows - 1)
+      })
     }
 
     if (typeof ResizeObserver === 'function') {

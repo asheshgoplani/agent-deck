@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -574,6 +578,121 @@ func TestIndexReportsPhoneView(t *testing.T) {
 		want := fmt.Sprintf(`<meta name="agentdeck-phone-view" content="%t" />`, on)
 		if !strings.Contains(rr.Body.String(), want) {
 			t.Errorf("PhoneView %v: index does not contain %s", on, want)
+		}
+	}
+}
+
+// terminalNerdFontPath returns the one terminal icon webfont (MesloLGS NF cut
+// down to the glyphs Nerd Fonts added) in the embedded tree. Its name carries a
+// content hash so gzipAndCacheStatic serves it immutable instead of no-cache
+// without a validator (800 KB per page view).
+func terminalNerdFontPath(t *testing.T) string {
+	t.Helper()
+	matches, err := fs.Glob(embeddedStaticFiles, "static/fonts/MesloLGS-NF-Icons.*.woff2")
+	if err != nil {
+		t.Fatalf("glob static/fonts: %v", err)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("want exactly one static/fonts/MesloLGS-NF-Icons.<hash>.woff2, got %v", matches)
+	}
+	return matches[0]
+}
+
+// TestTerminalNerdFontRealHandler fetches the webfont through the production
+// handler chain with a browser's Accept-Encoding: woff2 is already Brotli
+// compressed, so it must not be gzipped again, and its hashed name must earn
+// the immutable cache policy.
+func TestTerminalNerdFontRealHandler(t *testing.T) {
+	fontPath := terminalNerdFontPath(t)
+	data, err := embeddedStaticFiles.ReadFile(fontPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", fontPath, err)
+	}
+	sum := sha256.Sum256(data)
+	if want := "MesloLGS-NF-Icons." + hex.EncodeToString(sum[:])[:8] + ".woff2"; path.Base(fontPath) != want {
+		t.Errorf("font name hash does not match its content: got %s, want %s", path.Base(fontPath), want)
+	}
+
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	req := newLocalRequest(http.MethodGet, "/"+fontPath, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /%s: expected 200, got %d", fontPath, rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "font/woff2" {
+		t.Errorf("Content-Type = %q, want font/woff2", ct)
+	}
+	if ce := rr.Header().Get("Content-Encoding"); ce != "" {
+		t.Errorf("Content-Encoding = %q, want none (woff2 is already compressed)", ce)
+	}
+	if cc := rr.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("Cache-Control = %q, want immutable for a content-hashed font", cc)
+	}
+	if !bytes.Equal(rr.Body.Bytes(), data) {
+		t.Errorf("served body differs from the embedded font (%d vs %d bytes)", rr.Body.Len(), len(data))
+	}
+}
+
+func TestTerminalNerdFontServedAndWired(t *testing.T) {
+	fontURL := "/" + terminalNerdFontPath(t)
+
+	license, err := embeddedStaticFiles.ReadFile("static/fonts/LICENSE.txt")
+	if err != nil {
+		t.Fatalf("the bundled font ships without its licence: %v", err)
+	}
+	for _, want := range []string{"Apache License", "Bitstream Vera", "Nerd Fonts", "Version 1.210", "2.3.3", "pyftsubset", "Dave Gandy", "Erik Flowers", "Kim Silkebækken"} {
+		if !strings.Contains(string(license), want) {
+			t.Errorf("static/fonts/LICENSE.txt missing %q", want)
+		}
+	}
+	// Pomicons (CC BY-NC-ND 3.0) are cut out of the bundled file, so the
+	// licence must not list them as a source of shipped glyphs.
+	if strings.Contains(string(license), "| Pomicons") {
+		t.Errorf("static/fonts/LICENSE.txt lists Pomicons, which the bundled font leaves out")
+	}
+
+	tokens, err := embeddedStaticFiles.ReadFile("static/app/design-tokens.css")
+	if err != nil {
+		t.Fatalf("read design-tokens.css: %v", err)
+	}
+	for _, want := range []string{
+		`font-family: 'MesloLGS NF Icons'`,
+		`url('` + fontURL + `')`,
+		// Icons only: the face can never supply letters, so text keeps today's fonts.
+		`unicode-range: U+23FB-23FE, U+2B58, U+E0A0-F8FF, U+F0001-F1AF0;`,
+	} {
+		if !strings.Contains(string(tokens), want) {
+			t.Errorf("design-tokens.css missing %q", want)
+		}
+	}
+	// --font-mono styles ordinary pages; naming the 800 KB webfont there would
+	// download it outside the terminal (Lighthouse budget at "/").
+	for _, line := range strings.Split(string(tokens), "\n") {
+		if strings.Contains(line, "--font-mono:") && strings.Contains(line, "MesloLGS") {
+			t.Errorf("--font-mono must not name the terminal webfont: %s", strings.TrimSpace(line))
+		}
+	}
+
+	tp, err := embeddedStaticFiles.ReadFile("static/app/TerminalPanel.js")
+	if err != nil {
+		t.Fatalf("read TerminalPanel.js: %v", err)
+	}
+	for _, want := range []string{
+		// Today's named text fonts first and unchanged; the icon face only
+		// covers Nerd Font code points, ahead of the generic family.
+		`"IBM Plex Mono, Menlo, Consolas, 'MesloLGS NF Icons', monospace"`,
+		// The sample must be an icon: with unicode-range, load() of a face
+		// for the default sample (a space) fetches nothing.
+		`document.fonts.load('13px "MesloLGS NF Icons"', '\ue0a0')`,
+		`Promise.allSettled`,
+		`clearTextureAtlas`,
+		`terminal.refresh`,
+	} {
+		if !strings.Contains(string(tp), want) {
+			t.Errorf("TerminalPanel.js missing %q", want)
 		}
 	}
 }
