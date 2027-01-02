@@ -246,6 +246,11 @@ func TestCodexConfigWithTrust_KeepsTheFile(t *testing.T) {
 			"text = \"\"\"\nprojects = many\n\"\"\"\n[projects.\"/other\"]\ntrust_level = \"trusted\"\n[mcp_servers.x.env]\nprojects = \"a\"\n",
 			"text = \"\"\"\nprojects = many\n\"\"\"\n[projects.\"/other\"]\ntrust_level = \"trusted\"\n[mcp_servers.x.env]\nprojects = \"a\"\n\n[projects.\"/work/repo\"]\n" + added,
 		},
+		"CRLF table without a level": {
+			"/work/repo",
+			"[projects.\"/work/repo\"]\r\nnote = 1\r\n",
+			"[projects.\"/work/repo\"]\r\n" + added + "note = 1\r\n",
+		},
 		"path to escape": {
 			"/work/a\"b\\c\u00e9\x01",
 			"",
@@ -266,13 +271,14 @@ func TestCodexConfigWithTrust_KeepsTheFile(t *testing.T) {
 
 func TestCodexConfigWithTrust_RefusesOtherLayouts(t *testing.T) {
 	for name, config := range map[string]string{
-		"inline projects":       "projects = { \"/other\" = { trust_level = \"trusted\" } }\n",
-		"empty inline projects": "projects = {}\n",
-		"inline folder":         "[projects]\n\"/work/repo\" = { note = 1 }\n",
-		"dotted folder":         "projects.\"/work/repo\".note = 1\n",
-		"dotted inline folder":  "projects.\"/work/repo\" = { note = 1 }\n",
-		"folder in projects":    "[projects]\n\"/work/repo\".note = 1\n",
-		"header in a string":    "text = \"\"\"\n[projects.\"/work/repo\"]\n\"\"\"\n",
+		"inline projects":             "projects = { \"/other\" = { trust_level = \"trusted\" } }\n",
+		"empty inline projects":       "projects = {}\n",
+		"inline projects after a BOM": "\ufeffprojects = {}\n",
+		"inline folder":               "[projects]\n\"/work/repo\" = { note = 1 }\n",
+		"dotted folder":               "projects.\"/work/repo\".note = 1\n",
+		"dotted inline folder":        "projects.\"/work/repo\" = { note = 1 }\n",
+		"folder in projects":          "[projects]\n\"/work/repo\".note = 1\n",
+		"header in a string":          "text = \"\"\"\n[projects.\"/work/repo\"]\n\"\"\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, err := codexConfigWithTrust([]byte(config), "/work/repo", nil); err == nil {
@@ -440,5 +446,21 @@ func TestPreAcceptCodexTrust_CopiedWorktree(t *testing.T) {
 	}
 	if want := config + "\n[projects.\"" + project + "\"]\ntrust_level = \"trusted\"\n"; string(got) != want {
 		t.Fatalf("config =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Codex looks up the path it was started with before the repository.
+func TestCodexEffectiveDeveloperInstructions_TrustedSymlink(t *testing.T) {
+	target, root := codexTrustSubfolder(t)
+	writeTestFile(t, filepath.Join(target, ".codex", "config.toml"), "developer_instructions = \"PROJECT\"\n")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.toml"), "developer_instructions = \"USER\"\n"+
+		"[projects.\""+link+"\"]\ntrust_level = \"trusted\"\n[projects.\""+root+"\"]\ntrust_level = \"untrusted\"\n")
+	if got, _ := codexEffectiveDeveloperInstructions(home, link); got != "PROJECT" {
+		t.Fatalf("instructions = %q, want %q", got, "PROJECT")
 	}
 }

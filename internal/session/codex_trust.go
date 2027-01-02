@@ -90,7 +90,7 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	return nil
 }
 
-var codexProjectsKey = regexp.MustCompile(`(?m)^[ \t]*["']?projects["']?[ \t]*=`)
+var codexProjectsKey = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*["']?projects["']?[ \t]*=`)
 
 // codexInlineProjects reports whether data gives projects as an inline table,
 // and not only a projects key in another table or the text of a string.

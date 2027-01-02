@@ -1319,7 +1319,7 @@ func codexProjectBoundary(start string) string {
 // the rule.
 func codexProjectTrusted(user codexConfigLayer, project string) bool {
 	target := realPathOrSelf(project)
-	folders := []string{target, codexProjectBoundary(target)}
+	folders := []string{project, target, codexProjectBoundary(target)}
 	if root := codexMainRepository(target); root != "" {
 		folders = append(folders, root, realPathOrSelf(root))
 	}
