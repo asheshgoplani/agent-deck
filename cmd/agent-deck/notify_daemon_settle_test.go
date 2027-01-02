@@ -34,13 +34,17 @@ func TestNotifyDaemonStart_SettlesOwnPendingFromMainProcessOnly(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.True(t, got[0].Equal(started))
 
-	start := realNotifyDaemonStart()
-	require.NotNil(t, start.settlePending, "the daemon start must settle its own pending entry")
+	require.NotNil(t, realNotifyDaemonStart().settlePending, "the daemon start must settle its own pending entry")
 	ran := make(chan struct{}, 1)
-	start.watchVersion = func(context.Context, context.CancelFunc) {}
-	start.headlessAutoInstall = func(context.Context) {}
-	start.healUpdateTimer = func() {}
-	start.settlePending = func() { ran <- struct{}{} }
+	// Only the settle is under test. The start is built from the parts named
+	// here, so nothing else of the real start sequence runs: not the
+	// queued-send recovery either, which works on the process environment.
+	start := notifyDaemonStart{
+		watchVersion:        func(context.Context, context.CancelFunc) {},
+		headlessAutoInstall: func(context.Context) {},
+		healUpdateTimer:     func() {},
+		settlePending:       func() { ran <- struct{}{} },
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start.begin(ctx, cancel)

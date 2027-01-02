@@ -193,10 +193,14 @@ func TestNotifyDaemonStart_UpdatesOffRepointsOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { daemonEnsureUpdateTimer = prev })
 
-	start := realNotifyDaemonStart()
-	start.watchVersion = func(context.Context, context.CancelFunc) {}
-	start.headlessAutoInstall = func(context.Context) {}
-	start.settlePending = nil
+	// The real timer heal only. The start is built from the parts named
+	// here, so the settle and the queued-send recovery, which works on the
+	// process environment, do not run.
+	start := notifyDaemonStart{
+		watchVersion:        func(context.Context, context.CancelFunc) {},
+		headlessAutoInstall: func(context.Context) {},
+		healUpdateTimer:     realNotifyDaemonStart().healUpdateTimer,
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start.begin(ctx, cancel)

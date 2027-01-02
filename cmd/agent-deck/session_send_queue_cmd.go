@@ -733,7 +733,7 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 	fail := func(reason string) {
 		_ = set(func(r *sendqueue.Record) { r.State, r.Reason, r.Verdict = sendqueue.StateFailed, reason, "unknown" })
 	}
-	pastDeadline := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
+	pastDeadline := func() bool { return pastSendDeadline(rec) }
 	if rec.State == sendqueue.StateTyping {
 		// The previous worker died while its child was delivering.
 		reconcileTyping(dir, rec, set)
@@ -847,9 +847,12 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 		if processQueueControl(profile, dir, rec) {
 			continue
 		}
-		if session.HoldsWhileWorking(inst.Tool) && pastDeadline() {
-			// Left behind by a worker that died: nobody expects it any more.
-			fail("not delivered before the retry budget ran out")
+		if pastDeadline() {
+			// Nothing is typed after the deadline, for any tool: nobody
+			// expects it any more. The send was left behind by a worker that
+			// died (a reboot, say) and found again later, or it was refused
+			// until its time ran out.
+			fail(budgetSpentReason(rec))
 			return
 		}
 		path := session.LiveTranscriptPath(inst, instances)
@@ -866,12 +869,12 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 			// within the retry budget. The wait doubles per refusal (capped),
 			// so a composer a human is typing into is not hit every second.
 			if pastDeadline() {
-				fail(fmt.Sprintf("not delivered before the retry budget ran out (%d attempts): %s", rec.Attempts, strings.TrimPrefix(rec.Reason, "retrying: ")))
+				fail(budgetSpentReason(rec))
 				return
 			}
 			wait := sendqueue.RetryDelay(poll, sendRetryBackoffMax(), rec.Attempts)
 			if left := time.Until(deadline); !deadline.IsZero() && left < wait {
-				wait = left // one last attempt at the end of the budget
+				wait = left // the budget ends first: the send fails then
 			}
 			sleepUnlessQueueControl(dir, rec.SessionID, wait)
 		}
@@ -882,6 +885,20 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 	if watch {
 		watchLanded(profile, rec, set)
 	}
+}
+
+// budgetSpentReason is the Reason of a send that failed untyped because its
+// deadline passed: with the last refusal when it was tried, plain when it
+// never was.
+func budgetSpentReason(r *sendqueue.Record) string {
+	const spent = "not delivered before the retry budget ran out"
+	if r.Attempts == 0 {
+		return spent
+	}
+	if last := strings.TrimPrefix(r.Reason, "retrying: "); last != "" {
+		return fmt.Sprintf("%s (%d attempts): %s", spent, r.Attempts, last)
+	}
+	return fmt.Sprintf("%s (%d attempts)", spent, r.Attempts)
 }
 
 // targetStatusStopped is the target_status of a send waiting for a target

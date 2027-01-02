@@ -14,6 +14,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
@@ -31,6 +32,12 @@ func handleNotifyDaemon(args []string) {
 		fmt.Println("Usage: agent-deck notify-daemon [--once]")
 		fmt.Println()
 		fmt.Println("Run status-driven transition notification daemon.")
+		fmt.Println()
+		fmt.Println("While it runs it also recovers queued sends: every 5 seconds it starts the")
+		fmt.Println("delivery worker of each session that has a queued send and no worker (the")
+		fmt.Println("sender ran in a sandbox, or a reboot or a kill took the worker away). --once")
+		fmt.Println("does not. AGENTDECK_SEND_RECOVERY_INTERVAL sets another interval (a Go")
+		fmt.Println("duration such as 2s).")
 	}
 	// notify-daemon takes no positional operands (only --once), so a bare
 	// "help" can never collide with a legitimate data value; treat it the
@@ -83,13 +90,95 @@ func handleNotifyDaemon(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	realNotifyDaemonStart().begin(ctx, cancel)
+	start := realNotifyDaemonStart()
+	start.begin(ctx, cancel)
 
-	if err := daemon.Run(ctx); err != nil {
+	err := daemon.Run(ctx)
+	// Join the queued-send recovery before the process goes on to exit: end
+	// its context and wait for the look it is in. The workers it started are
+	// detached processes and stay.
+	cancel()
+	if !start.waitForRecovery(queuedSendRecoveryStopTimeout) {
+		logging.ForComponent(logging.CompNotif).Warn("queued_send_recovery_stop_timed_out", slog.Duration("waited", queuedSendRecoveryStopTimeout))
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "notify-daemon error: %v\n", err)
 		_ = events.CloseDefault()
 		exitCLI(1)
 	}
+}
+
+// queuedSendRecoveryInterval is how often the daemon looks for queued sends
+// that no worker is delivering; AGENTDECK_SEND_RECOVERY_INTERVAL overrides it.
+func queuedSendRecoveryInterval() time.Duration {
+	return envDuration("AGENTDECK_SEND_RECOVERY_INTERVAL", 5*time.Second)
+}
+
+// queuedSendRestartBackoffMax caps the time between two workers the daemon
+// starts for a target whose waiting sends do not change. A worker that exits
+// without moving its record has a fault that waiting a few seconds does not
+// clear, so the gap doubles from two looks (10 s) up to this.
+const queuedSendRestartBackoffMax = 5 * time.Minute
+
+// queuedSendRecoveryStopTimeout bounds how long the daemon waits, once its
+// context has ended, for the recovery to finish the look it is in.
+const queuedSendRecoveryStopTimeout = 5 * time.Second
+
+// recoverQueuedSends starts a worker for every target that has a send waiting
+// and none, in every profile, until ctx ends. A sender starts its target's
+// worker itself, but a sender in a sandbox cannot (sendqueue.ErrWorkerConfined)
+// and a reboot or a kill takes the worker away; without this such a send
+// waited until somebody read its status.
+func recoverQueuedSends(ctx context.Context, every time.Duration, spawn func(profile, sessionID string) error) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	// One scan per profile, kept between looks: it remembers the records
+	// that can no longer wait and the targets it already asked a worker for.
+	scans := map[string]*sendqueue.OrphanScan{}
+	maxGap := int(queuedSendRestartBackoffMax / every)
+	for {
+		scans = restartOrphanedSendWorkers(ctx, scans, maxGap, spawn)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// restartOrphanedSendWorkers is one look. It returns the scans of the
+// profiles that exist now, for the next look.
+func restartOrphanedSendWorkers(ctx context.Context, scans map[string]*sendqueue.OrphanScan, maxGap int, spawn func(profile, sessionID string) error) map[string]*sendqueue.OrphanScan {
+	profiles, err := session.ListProfiles()
+	if err != nil {
+		return scans
+	}
+	kept := make(map[string]*sendqueue.OrphanScan, len(profiles))
+	for _, profile := range profiles {
+		scan := scans[profile]
+		if scan == nil {
+			profileDir, err := session.GetProfileDir(profile)
+			if err != nil {
+				continue
+			}
+			scan = sendqueue.NewOrphanScan(sendqueue.Dir(profileDir))
+		}
+		kept[profile] = scan
+		if ctx.Err() != nil {
+			continue // the daemon is ending: start nothing more
+		}
+		for _, target := range scan.Due(time.Now(), maxGap) {
+			if ctx.Err() != nil {
+				break
+			}
+			if err := spawn(profile, target); err != nil {
+				logging.ForComponent(logging.CompNotif).Warn("queued_send_worker_start_failed", "profile", profile, "target", target, "error", err.Error())
+				continue
+			}
+			logging.ForComponent(logging.CompNotif).Info("queued_send_worker_started", "profile", profile, "target", target)
+		}
+	}
+	return kept
 }
 
 // initDaemonLogging wires up structured file logging for the always-on daemon
@@ -246,9 +335,18 @@ type notifyDaemonStart struct {
 	// settlePending drops this service's own deferred launchd
 	// re-registration once launchd has started it again (nil: skipped).
 	settlePending func()
+	// recoverQueuedSends starts, until ctx ends, the worker of every queued
+	// send that has none (nil: skipped).
+	recoverQueuedSends func(ctx context.Context)
+	// recoveryDone is closed when recoverQueuedSends has returned: the handle
+	// waitForRecovery joins it by.
+	recoveryDone chan struct{}
 }
 
 func realNotifyDaemonStart() notifyDaemonStart {
+	// Read here, once, not in the recovery goroutine: a test replaces the
+	// hook and puts it back.
+	startWorker := startSendWorker
 	return notifyDaemonStart{
 		watchVersion:        watchBinaryVersion,
 		headlessAutoInstall: startHeadlessAutoInstall,
@@ -258,6 +356,33 @@ func realNotifyDaemonStart() notifyDaemonStart {
 		settlePending: func() {
 			settleOwnPendingAtDaemonStart(os.Getppid(), daemonStartedAt, logging.ForComponent(logging.CompNotif))
 		},
+		recoverQueuedSends: func(ctx context.Context) {
+			// The daemon is no sender in a sandbox: it stays up, and so do the
+			// workers it starts, whatever its $TMUX names (a tmux server that
+			// is gone, or one outside its container). The workers inherit the
+			// setting for the workers they start in turn.
+			_ = os.Setenv(sendqueue.WorkerHereEnv, "1")
+			recoverQueuedSends(ctx, queuedSendRecoveryInterval(), startWorker)
+		},
+		recoveryDone: make(chan struct{}),
+	}
+}
+
+// waitForRecovery waits up to limit for the queued-send recovery that begin
+// started to return, which it does once begin's context has ended and the
+// look it was in is over. It reports false when the recovery still runs
+// then. A start without a recovery has nothing to wait for.
+func (s notifyDaemonStart) waitForRecovery(limit time.Duration) bool {
+	if s.recoverQueuedSends == nil || s.recoveryDone == nil {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-s.recoveryDone:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -308,6 +433,19 @@ func (s notifyDaemonStart) begin(ctx context.Context, cancel context.CancelFunc)
 
 	if s.settlePending != nil {
 		go s.settlePending()
+	}
+
+	// A sender in a sandbox cannot start its send worker, and a reboot or a
+	// kill takes a worker away: the daemon is the one process that is always
+	// there to start it. Whoever called begin joins it: end ctx, then
+	// waitForRecovery.
+	if s.recoverQueuedSends != nil {
+		go func() {
+			if s.recoveryDone != nil {
+				defer close(s.recoveryDone)
+			}
+			s.recoverQueuedSends(ctx)
+		}()
 	}
 }
 

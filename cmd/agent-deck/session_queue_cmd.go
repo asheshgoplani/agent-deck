@@ -267,6 +267,24 @@ func processQueueControl(profile, dir string, rec *sendqueue.Record) bool {
 		queueControlReply(dir, rec.SendID, queueControlResult{Outcome: "refused", Reason: reason, Record: rec})
 		return true
 	}
+	answer := func() bool {
+		result := queueReleaseResult(rec)
+		events.PublishProfile(profile, "queue.released", rec.SessionID, map[string]string{"id": rec.SendID, "state": rec.State, "outcome": result.Outcome, "reason": result.Reason})
+		queueControlReply(dir, rec.SendID, result)
+		return true
+	}
+	// Release skips the queue's wait and backoff, never the deadline: nothing
+	// is typed after it, also when a person asks. The entry fails untyped,
+	// as it does when the worker reaches it (deliverQueuedMode), whether it
+	// is the worker's current entry or one waiting behind it.
+	if pastSendDeadline(rec) {
+		if err := set(func(r *sendqueue.Record) {
+			r.State, r.Reason, r.Verdict = sendqueue.StateFailed, budgetSpentReason(r), "unknown"
+		}); err != nil {
+			return refuse("its retry budget ran out and the record could not be marked failed; nothing was typed")
+		}
+		return answer()
+	}
 	instances, err := loadSessions(profile)
 	if err != nil {
 		return refuse(err.Error())
@@ -295,10 +313,14 @@ func processQueueControl(profile, dir string, rec *sendqueue.Record) bool {
 	if !typeQueued(profile, dir, rec, inst, instances, queueReleaseStatus, path, from, set) {
 		return refuse("could not record the typing transition; nothing was typed")
 	}
-	result := queueReleaseResult(rec)
-	events.PublishProfile(profile, "queue.released", rec.SessionID, map[string]string{"id": rec.SendID, "state": rec.State, "outcome": result.Outcome, "reason": result.Reason})
-	queueControlReply(dir, rec.SendID, result)
-	return true
+	return answer()
+}
+
+// pastSendDeadline reports whether r's retry budget has run out. A record
+// without a deadline (a routed event) never runs out.
+func pastSendDeadline(r *sendqueue.Record) bool {
+	deadline, _ := time.Parse(time.RFC3339Nano, r.Deadline)
+	return !deadline.IsZero() && time.Now().After(deadline)
 }
 
 // serviceOtherQueueControls answers control requests for the target's later
