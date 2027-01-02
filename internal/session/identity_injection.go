@@ -1330,10 +1330,20 @@ func codexProjectBoundary(start string) string {
 }
 
 // codexProjectTrusted mirrors codex's [projects."<path>"] trust_level =
-// "trusted" lookup: the project itself or any ancestor directory may carry
+// "trusted" lookup: the project itself, its repository or, for a linked
+// worktree, the main repository decides; else any ancestor directory may carry
 // the rule.
 func codexProjectTrusted(user codexConfigLayer, project string) bool {
 	target := realPathOrSelf(project)
+	folders := []string{project, target, codexProjectBoundary(target)}
+	if root := codexMainRepository(target); root != "" {
+		folders = append(folders, root, realPathOrSelf(root))
+	}
+	for _, folder := range folders {
+		if level := user.Projects[folder].TrustLevel; level != "" {
+			return level == codexTrustLevelTrusted
+		}
+	}
 	for rule, setting := range user.Projects {
 		if setting.TrustLevel != "trusted" {
 			continue

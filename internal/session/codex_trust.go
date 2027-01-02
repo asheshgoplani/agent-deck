@@ -1,13 +1,14 @@
 package session
 
 import (
-	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -33,8 +34,9 @@ func GetCodexConfigPath(codexHome string) string {
 }
 
 // PreAcceptCodexTrust adds `projects[projectDir].trust_level = "trusted"` to the
-// Codex config at codexConfigPath, preserving all existing top-level fields and
-// project entries.
+// Codex config at codexConfigPath, leaving the rest of the file as it is. It
+// writes nothing when Codex already finds a trust level for projectDir, its
+// project root or its main repository.
 //
 // Why this exists: Codex prompts "do you trust the files in this folder?" on first
 // launch in a directory, blocking unattended TUI/headless session starts. The
@@ -69,7 +71,9 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read %s: %w", codexConfigPath, err)
 	}
-	out, err := codexConfigWithTrust(data, projectDir)
+	out, err := codexConfigWithTrust(data, projectDir, func(cfg map[string]any) []string {
+		return codexTrustParents(cfg, projectDir)
+	})
 	if err != nil {
 		return fmt.Errorf("update %s: %w", codexConfigPath, err)
 	}
@@ -86,33 +90,194 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	return nil
 }
 
+var codexProjectsKey = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*["']?projects["']?[ \t]*=`)
+
+// codexInlineProjects reports whether data gives projects as an inline table,
+// and not only a projects key in another table or the text of a string.
+func codexInlineProjects(data []byte) bool {
+	for _, loc := range codexProjectsKey.FindAllIndex(data, -1) {
+		before := map[string]any{}
+		if err := toml.Unmarshal(append(data[:loc[0]:loc[0]], "projects = 1"...), &before); err == nil && before["projects"] == int64(1) {
+			return true
+		}
+	}
+	return false
+}
+
 // codexConfigWithTrust returns the Codex config data with projectDir trusted, or
-// nil when it is trusted already.
-func codexConfigWithTrust(data []byte, projectDir string) ([]byte, error) {
+// nil when Codex already finds a trust level, trusted or not, for projectDir or
+// one of the folders parents returns. The entry is added as text, so comments
+// and layout stay; a layout the edit cannot handle is an error.
+func codexConfigWithTrust(data []byte, projectDir string, parents func(cfg map[string]any) []string) ([]byte, error) {
 	cfg := map[string]any{}
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse codex config: %w", err)
 	}
+	folders := []string{projectDir}
+	if parents != nil {
+		folders = append(folders, parents(cfg)...)
+	}
 	projects, _ := cfg["projects"].(map[string]any)
+	for _, folder := range folders {
+		entry, _ := projects[folder].(map[string]any)
+		if trust, _ := entry["trust_level"].(string); trust != "" {
+			return nil, nil
+		}
+	}
+
+	entry, known := projects[projectDir].(map[string]any)
+	line := "trust_level = " + tomlBasicString(codexTrustLevelTrusted) + "\n"
+	header := "projects." + tomlBasicString(projectDir)
+	out, ok := insertAfterTableHeader(data, header, line)
+	if !ok {
+		out, ok = insertAfterTableHeader(data, "projects.'"+projectDir+"'", line)
+	}
+	if !ok {
+		// TOML does not let a table header extend an inline table or dotted
+		// keys, and the decoder below does not report all such cases.
+		if known || codexInlineProjects(data) {
+			return nil, fmt.Errorf("cannot add [%s] to this layout", header)
+		}
+		out = append([]byte(nil), data...)
+		if len(out) > 0 {
+			if out[len(out)-1] != '\n' {
+				out = append(out, '\n')
+			}
+			out = append(out, '\n')
+		}
+		out = append(out, "["+header+"]\n"+line...)
+	}
+
+	// The edit must add exactly this trust level.
 	if projects == nil {
 		projects = map[string]any{}
-	}
-	entry, _ := projects[projectDir].(map[string]any)
-	if trust, _ := entry["trust_level"].(string); trust == codexTrustLevelTrusted {
-		return nil, nil
+		cfg["projects"] = projects
 	}
 	if entry == nil {
 		entry = map[string]any{}
+		projects[projectDir] = entry
 	}
 	entry["trust_level"] = codexTrustLevelTrusted
-	projects[projectDir] = entry
-	cfg["projects"] = projects
-
-	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
-		return nil, fmt.Errorf("marshal codex config: %w", err)
+	edited := map[string]any{}
+	if err := toml.Unmarshal(out, &edited); err != nil {
+		return nil, fmt.Errorf("cannot add [%s] to this layout: %w", header, err)
 	}
-	return buf.Bytes(), nil
+	if !reflect.DeepEqual(edited, cfg) {
+		return nil, fmt.Errorf("cannot add [%s] to this layout", header)
+	}
+	return out, nil
+}
+
+// codexTrustParents returns the other folders whose trust level Codex applies to
+// projectDir: its resolved path, the project root, and the root of the main
+// repository when projectDir is in a linked worktree.
+func codexTrustParents(cfg map[string]any, projectDir string) []string {
+	dir := realPathOrSelf(projectDir)
+	markers := []string{".git"}
+	if configured, ok := cfg["project_root_markers"].([]any); ok {
+		markers = nil
+		for _, m := range configured {
+			if marker, _ := m.(string); marker != "" {
+				markers = append(markers, marker)
+			}
+		}
+	}
+	folders := []string{dir, codexProjectRoot(dir, markers)}
+	if root := codexMainRepository(dir); root != "" {
+		folders = append(folders, root, realPathOrSelf(root))
+	}
+	return folders
+}
+
+// codexProjectRoot returns the nearest folder at or above dir that holds one of
+// markers, or "".
+func codexProjectRoot(dir string, markers []string) string {
+	for {
+		for _, marker := range markers {
+			path := filepath.Join(dir, marker)
+			fi, err := os.Stat(path)
+			if err == nil && marker == ".git" && fi.IsDir() {
+				// Codex passes over a .git folder that is not a repository.
+				_, err = os.Stat(filepath.Join(path, "HEAD"))
+			}
+			if err == nil {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// codexMainRepository returns the root of the repository dir belongs to, the
+// main one when dir is in a linked worktree, or "". Like Codex it reads the
+// pointer files, so the answer does not depend on git or its environment.
+func codexMainRepository(dir string) string {
+	root := codexProjectRoot(dir, []string{".git"})
+	if root == "" {
+		return ""
+	}
+	gitDir := codexGitDir(root)
+	if gitDir == filepath.Join(root, ".git") {
+		return root
+	}
+	if filepath.Base(filepath.Dir(gitDir)) != "worktrees" {
+		return "" // a submodule, or a broken pointer
+	}
+	// A copied or moved worktree still points to a git dir that is not its own.
+	registered, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return ""
+	}
+	checkout := filepath.Dir(strings.TrimSpace(string(registered)))
+	if !filepath.IsAbs(checkout) {
+		checkout = filepath.Join(gitDir, checkout)
+	}
+	if !sameExistingFile(checkout, root) {
+		return ""
+	}
+	commonDir := filepath.Dir(filepath.Dir(gitDir))
+	main := filepath.Dir(commonDir)
+	// The folder above the common dir is the repository only if its .git is it.
+	if !sameExistingFile(codexGitDir(main), commonDir) {
+		return ""
+	}
+	return main
+}
+
+func sameExistingFile(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
+}
+
+// codexGitDir returns the git dir of the checkout at root: its .git folder, or
+// the one its .git file points to. "" when there is none.
+func codexGitDir(root string) string {
+	path := filepath.Join(root, ".git")
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	if fi.IsDir() {
+		return path
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	target = strings.TrimSpace(target)
+	if !ok || target == "" {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(root, target)
+	}
+	return filepath.Clean(target)
 }
 
 // ApplyMultiRepoCodexContext pre-accepts the Codex workspace-trust dialog for a
@@ -134,6 +299,9 @@ func (i *Instance) preAcceptCodexWorkspaceTrust() {
 		// Sandbox trust is seeded after agent config sync in ensureSandboxContainer
 		// so a host config.toml copy does not clobber the trust entry.
 		return
+	}
+	if i.IsSSH() {
+		return // Codex reads the remote host's config
 	}
 	projectDir := i.EffectiveWorkingDir()
 	if folderTrustAllowed(i, projectDir) == "" {
@@ -187,7 +355,7 @@ func PreAcceptCodexSandboxWorkspaceTrust(homeDir string) error {
 			return fmt.Errorf("read %s: %w", configPath, err)
 		}
 	}
-	out, err := codexConfigWithTrust(data, docker.ContainerWorkDir())
+	out, err := codexConfigWithTrust(data, docker.ContainerWorkDir(), nil)
 	if err != nil {
 		return fmt.Errorf("update %s: %w", configPath, err)
 	}

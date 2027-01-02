@@ -2362,6 +2362,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// must never be replaced by a mutable scratch/config resolution.
 	if i.crossHarnessLaunch == nil {
 		i.prepareWorkerScratchConfigDirForSpawn() // also runs plugin auto-install per fix C1
+		i.preAcceptCodexWorkspaceTrust()
 	}
 
 	// Start session normally (no embedded message logic)

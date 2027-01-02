@@ -351,7 +351,7 @@ func installDefaultsNotice(kept []legacyDefault, configPath string, haveConfig, 
 // tomlTableHeader matches a standard table header line for one table name,
 // with an optional trailing comment.
 func tomlTableHeader(table string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^[ \t]*\[[ \t]*` + regexp.QuoteMeta(table) + `[ \t]*\][ \t]*(#.*)?$`)
+	return regexp.MustCompile(`(?m)^[ \t]*\[[ \t]*` + regexp.QuoteMeta(table) + `[ \t]*\][ \t]*(#.*)?\r?$`)
 }
 
 // insertAfterTableHeader puts line right after the [table] header line. It
