@@ -20,6 +20,7 @@ func handleSessionOutput(profile string, args []string) {
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	copyFlag := fs.Bool("copy", false, "Copy output to system clipboard")
+	agyTranscript := fs.Bool("agy-transcript", false, "Display the final native step of a local Antigravity session (experimental)")
 	// #1101: --pane returns tmux capture-pane content instead of the parsed transcript "last
 	// response". The local TUI preview uses capture-pane; remote sessions
 	// fetched via SSH need this same content to render claude-formatted output.
@@ -62,6 +63,10 @@ func handleSessionOutput(profile string, args []string) {
 	quietMode := *quiet || *quietShort
 	boundAgentOutput := shouldBoundAgentOutput(*jsonOutput, quietMode, *copyFlag)
 	out := NewCLIOutput(*jsonOutput, quietMode)
+	if *agyTranscript && (*paneFlag || *ifVersion != "") {
+		out.Error("--agy-transcript cannot be combined with --pane or --if-version", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	if *primaryPane && !*paneFlag {
 		out.Error("--primary requires --pane", ErrCodeInvalidOperation)
 		exitCLI(1)
@@ -165,13 +170,20 @@ func handleSessionOutput(profile string, args []string) {
 		})
 		return
 	}
-	response, versioned, err := inst.GetLastResponseAtVersion(instances, version)
+	var response *session.ResponseOutput
+	var versioned bool
+	if *agyTranscript {
+		// Explicit display only. Do not treat this read as a receipt.
+		response, err = inst.GetAgyDisplayResponse()
+	} else {
+		response, versioned, err = inst.GetLastResponseAtVersion(instances, version)
+	}
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to get response: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
 	bounded := boundSessionOutputOrExit(out, profile, inst.ID, "response", response.Content, *maxTokens, boundAgentOutput)
-	if resultReadShown(*jsonOutput, quietMode, *copyFlag, bounded == response.Content) {
+	if !*agyTranscript && resultReadShown(*jsonOutput, quietMode, *copyFlag, bounded == response.Content) {
 		noteResultRead(inst.ID, response.AssistantUUID)
 	}
 
