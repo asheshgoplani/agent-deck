@@ -6,6 +6,7 @@
 //
 // Preserves existing dialog + toast components (still Tailwind-classed) so
 // no functional regression. Restyling those is a follow-up.
+import { lifecycleActions } from './sessionLive.js'
 import { html } from 'htm/preact'
 import { useEffect } from 'preact/hooks'
 import { Topbar } from './Topbar.js'
@@ -198,9 +199,8 @@ function WorkHead() {
       <span class="spacer"/>
       ${canMutate && html`
         <div class="actions">
-          ${(session.status === 'running' || session.status === 'waiting')
-            ? html`<button class="btn ghost" onClick=${() => action('stop')}><${Icon} d=${ICONS.stop} size=${12}/>Stop</button>`
-            : html`<button class="btn ghost" onClick=${() => action('start')}><${Icon} d=${ICONS.play} size=${12}/>Start</button>`}
+          ${lifecycleActions(session).stop && html`<button class="btn ghost" onClick=${() => action('stop')}><${Icon} d=${ICONS.stop} size=${12}/>Stop</button>`}
+          ${lifecycleActions(session).start && html`<button class="btn ghost" onClick=${() => action('start')}><${Icon} d=${ICONS.play} size=${12}/>Start</button>`}
           <button class="btn ghost" onClick=${() => action('restart')}><${Icon} d=${ICONS.restart} size=${12}/>Restart</button>
           ${session.canFork && html`<button class="btn" onClick=${() => action('fork')}><${Icon} d=${ICONS.fork} size=${12}/>Fork</button>`}
           <button class="btn primary" onClick=${() => openCreateSessionForGroup(session.group || '')}>
