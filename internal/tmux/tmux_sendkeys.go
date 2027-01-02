@@ -297,6 +297,10 @@ func (s *Session) SendKeysAndEnterCheckedGuarded(keys string, capture func() (st
 // sendKeysAndEnterCheckedToTarget is the shared implementation behind
 // SendKeysAndEnter, SendKeysAndEnterToWindow and SendKeysAndEnterChecked.
 func (s *Session) sendKeysAndEnterCheckedToTarget(target, keys string, capture func() (string, error), check PostPasteCheck, before func() error, submitKey string) error {
+	return s.sendWithSubmit(target, keys, capture, check, before, func(target string) error { return s.pressKeyOnTarget(target, submitKey) })
+}
+
+func (s *Session) sendWithSubmit(target, keys string, capture func() (string, error), check PostPasteCheck, before func() error, submit func(string) error) error {
 	s.invalidateCache()
 	defer s.invalidateAfterSend()
 	// Pin the pane before anything else touches it. A session-name target is
@@ -350,7 +354,7 @@ func (s *Session) sendKeysAndEnterCheckedToTarget(target, keys string, capture f
 	if err := beforeKeyBatch(before); err != nil {
 		return err
 	}
-	return s.pressKeyOnTarget(target, submitKey)
+	return submit(target)
 }
 
 // TypedAsKeys reports that content goes out as typed keys, not as a framed paste,

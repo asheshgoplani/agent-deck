@@ -2,8 +2,11 @@ package send
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/mattn/go-runewidth"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -101,7 +104,90 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		mode = modeLastRows
 	}
 	ours := ownMarks(lines, reg, own)
+	reason, blocked := panelInRows(lines[reg.start:], ours[reg.start:], mode)
+	i := reg.input
+	// A waiting plan can leave the composer intact, even for one line.
+	if tool == GateClaude && reg.framed && i > 0 {
+		for _, line := range lines[:i] {
+			if claudePlanNotice.MatchString(line) {
+				return "a pending Claude question above the editor", true
+			}
+		}
+	}
+	if own == nil || own.claudeFrame == nil || !reg.framed || i < 2 || reg.end < i || reg.end >= len(lines) {
+		return reason, blocked
+	}
+	if !editorHint.MatchString(strings.TrimRight(lines[i-2], " ")) {
+		// Claude folds large pastes into one chip. In that case the
+		// editor hint can only be in the transcript. A changing spinner
+		// below it does not turn the chip into a selection.
+		before := own.claudeFrame[:own.row-1]
+		above := lines[:i-1]
+		chip := reg.end == i && strings.HasPrefix(lines[i], "❯\u00a0") &&
+			pasteChipRe.MatchString(strings.TrimSpace(strings.TrimPrefix(lines[i], "❯\u00a0")))
+		if newEditorHint(above, before) && (!chip || newClaudeQuestion(above, before)) {
+			return "a displaced Claude editor hint", true
+		}
+		return reason, blocked
+	}
+	for _, row := range lines[i+1 : reg.end+1] {
+		if strings.TrimSpace(row) != "" && !strings.HasPrefix(row, "  ") {
+			return "an unindented Claude option", true
+		}
+	}
+	// Keep the ordinary decision unless the editor hint made our draft look like a menu.
+	if !blocked {
+		return reason, false
+	}
+	// Streaming can hide the interrupt footer as soon as the draft appears.
+	if !claudeIdle(own.claudeFrame) || !claudeIdle(lines) || claudeAnswersOnly(own.text) || claudeQuestionVisible(lines[:i-2]) {
+		return reason, true
+	}
+	if whole, partial := own.claudeEditorHint(lines, reg, i); partial {
+		return claudeEchoPending, true
+	} else if !whole {
+		return reason, true
+	}
+	own.hintReason = reason
+	own.hintRow = i - 1
+	own.hintWidth = utf8.RuneCountInString(lines[i-1])
+	for j := i; j <= reg.end; j++ {
+		ours[j] = true
+	}
 	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
+}
+
+// The compact running-turn spinner can appear without the interrupt footer.
+var claudeActive = regexp.MustCompile(`(?im)^ *(?:[·*✢✳✶✻✽] +[^\n]*(?:…|[.]{3}))|waiting for permission|(?:esc|ctrl\+c) to interrupt`)
+
+// Claude draws the notice in the first column. An indented row is a quote in an answer.
+var claudePlanNotice = regexp.MustCompile(`(?i)^Claude has a (question|suggestion)`)
+
+func claudeIdle(lines []string) bool {
+	return !claudeActive.MatchString(strings.Join(lines, "\n"))
+}
+
+// Claude can keep the draft and draw a question above its editor.
+func claudeQuestionVisible(rows []string) bool {
+	for _, row := range rows {
+		row = strings.ToLower(strings.TrimSpace(row))
+		if strings.HasPrefix(row, "ask · ") || strings.Contains(row, "send or clear your message") || strings.Contains(row, "enter to select") || strings.Contains(row, "enter to confirm") || strings.Contains(row, "esc to cancel") || strings.Contains(row, "↵ confirm") || strings.Contains(row, "↑↓ select") || strings.Contains(row, "esc cancel") {
+			return true
+		}
+	}
+	return false
+}
+
+// A list of answers is not evidence that Claude is editing a draft.
+var claudeAnswer = regexp.MustCompile(`(?i)^(?:[0-9]+[.)]\s*)?(?:[0-9]+[.)]?|y|n|yes|no|ok|confirm|always(?: allow)?|allow|deny|approve|reject|accept|cancel|continue|proceed|skip|other)(?:,?\s+(?:always|once|all|cancel|allow (?:once|all|for this session)|this time|for this session|(?:and )?don['’]t ask again))?$`)
+
+func claudeAnswersOnly(text string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimRight(strings.TrimSpace(line), ".,;:?!…。！？"); line != "" && !claudeAnswer.MatchString(line) {
+			return false
+		}
+	}
+	return true
 }
 
 // region is a tool's live input surface in a pane's rows.
@@ -456,9 +542,12 @@ type ownText struct {
 	// in the frame the first batch was judged on. The text may be ours only
 	// while the rows above the input row are still those rows: a panel drawn
 	// in place of the composer changes them.
-	above []string
-	row   int
-	lines int // the message's line breaks: how far a paste can scroll it
+	hintReason         string
+	hintRow, hintWidth int
+	claudeFrame        []string // original Claude pane for its multiline editor hint
+	above              []string
+	row                int
+	lines              int // the message's line breaks: how far a paste can scroll it
 	// footer is the last row under Antigravity's composer in that frame, or
 	// the first under Gemini's box.
 	footer string
@@ -492,6 +581,9 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
 	own := &ownText{want: squash(tmux.MessageText(message)), text: tmux.MessageText(message), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n")}
+	if tool == GateClaude && reg.framed && own.lines > 0 {
+		own.claudeFrame = lines
+	}
 	if tool == GateAntigravity {
 		_, _, below, _ := antigravityComposer(lines)
 		own.footer = strings.TrimRight(below[strings.LastIndex(below, "\n")+1:], " \t\u00a0")
@@ -560,7 +652,10 @@ func anyTrue(b []bool) bool {
 // ownBlock is ownMarks for a block that starts on row input.
 func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 	ours := make([]bool, len(lines))
-	if input < 0 || input >= len(lines) || !sameAbove(lines, input, own.above) {
+	if input < 0 || input >= len(lines) {
+		return ours
+	}
+	if !sameAbove(lines, input, own.above) {
 		return ours
 	}
 	if len(own.above) < ownAbove && input != own.row {
@@ -620,6 +715,143 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		}
 	}
 	return ours
+}
+
+// Claude 2.1.358 replaces its effort indicator with a right-aligned
+// editor hint on a multiline paste. Require the original frame and
+// surrounding rows and the entire draft, never just matching option labels.
+var editorHint = regexp.MustCompile(`^ +ctrl\+g to edit in (VS Code|Sublime Text|[[:alnum:]_.+-]+)$`)
+
+var statusClock = regexp.MustCompile(`(?m)^ *[0-9]{2}:[0-9]{2}:[0-9]{2} *$`)
+
+const claudeEchoPending = "Claude has shown only the start of the draft"
+
+// A displaced hint only matters if there is text between it and the
+// rule. Compare from the hint so updates earlier in the pane are harmless.
+func newEditorHint(rows, before []string) bool {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if editorHint.MatchString(strings.TrimRight(rows[i], " ")) {
+			current, old := nonBlank(rows[i:]), nonBlank(before)
+			return len(current) > 1 && (len(current) > len(old) || !slices.Equal(current, old[len(old)-len(current):]))
+		}
+	}
+	return false
+}
+
+func newClaudeQuestion(rows, before []string) bool {
+	for _, row := range rows {
+		if !slices.Contains(before, row) && (strings.ContainsAny(row, "?？") || allowToolRow.MatchString(row) || editorHint.MatchString(strings.TrimRight(row, " ")) || optionRow.MatchString(row) || highlightedRow.MatchString(row)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (own *ownText) claudeEditorHint(lines []string, reg region, input int) (whole, partial bool) {
+	before := own.claudeFrame
+	if before == nil || !reg.framed || input != reg.input || input < 2 || own.row < 2 || reg.end <= input || reg.end+1 >= len(lines) {
+		return false, false
+	}
+	hint := strings.TrimRight(lines[input-2], " ")
+	rule := lines[input-1]
+	// Claude draws each horizontal rule character in one cell even if
+	// our process locale treats ambiguous characters as wide.
+	width := runewidth.Condition{EastAsianWidth: false}
+	if rule != before[own.row-1] || !editorHint.MatchString(hint) || width.StringWidth(hint)+2 != width.StringWidth(rule) {
+		return false, false
+	}
+	// The hint replaces notices as well as the effort indicator. A running
+	// answer can move while we paste. Keep new questions and choices visible.
+	above := nonBlank(lines[:input-2])
+	if len(above) > 0 && strings.HasSuffix(strings.TrimRight(above[len(above)-1], " "), " · /effort") {
+		return false, false
+	}
+	if newClaudeQuestion(above, before[:own.row-1]) {
+		return false, false
+	}
+	_, bottom := bottomFrame(before)
+	if bottom < 0 || lines[reg.end+1] != before[bottom] {
+		return false, false
+	}
+	// Shortcuts disappear while editing. No new footer or menu may appear.
+	footer := strings.Join(lines[reg.end+2:], "\n")
+	old := strings.Join(before[bottom+1:], "\n")
+	if footer != old {
+		footer = statusClock.ReplaceAllString(footer, "clock")
+		old = statusClock.ReplaceAllString(old, "clock")
+	}
+	// Narrow busy panes abbreviate the mode when showing Esc to interrupt.
+	if base, _, busy := strings.Cut(old, " · esc to interrupt"); busy && footer == base+" (shift+tab to cycle)" {
+		old = footer
+	}
+	if footer != old && !strings.HasPrefix(old, footer+" · ") {
+		return false, false
+	}
+	return claudeEditorDraft(lines[input:reg.end+1], own.text)
+}
+
+func claudeEditorDraft(draft []string, text string) (whole, partial bool) {
+	whole, partial = claudeDraftStatus(draft, text)
+	if whole {
+		return whole, partial
+	}
+	// Normalize spaces per line so neither blank lines nor hard breaks
+	// disappear when the editor expands tabs or trims trailing spaces.
+	normalized := make([]string, len(draft))
+	for j, row := range draft {
+		prefix := "  "
+		if j == 0 {
+			prefix = "❯\u00a0"
+		}
+		body, ok := strings.CutPrefix(row, prefix)
+		if !ok && (j == 0 || row != "") {
+			return false, false
+		}
+		normalized[j] = prefix + strings.Join(strings.Fields(body), " ")
+	}
+	parts := strings.Split(text, "\n")
+	for j := range parts {
+		parts[j] = strings.Join(strings.Fields(parts[j]), " ")
+	}
+	match, pending := claudeDraftStatus(normalized, strings.Join(parts, "\n"))
+	return match, !match && (partial || pending)
+}
+
+// Claude wraps paths mid-word. Only a physical row boundary can account
+// for a missing space or newline. Never normalize the contents of a row.
+func claudeDraftStatus(rows []string, text string) (whole, partial bool) {
+	previousEmpty := false
+	for i, line := range rows {
+		prefix := "  "
+		if i == 0 {
+			prefix = "❯\u00a0"
+		}
+		body, ok := strings.CutPrefix(line, prefix)
+		if i == len(rows)-1 { // Claude paints the cursor as a trailing blank cell.
+			body = strings.TrimRight(body, " ")
+		}
+		if !ok && (i == 0 || line != "") {
+			return false, false
+		}
+		if i > 0 {
+			if text == "" {
+				return false, false
+			}
+			// A blank line can never be half of a soft wrap.
+			if (previousEmpty || body == "") && text[0] != '\n' {
+				return false, false
+			}
+			if text[0] == '\n' || (text[0] == ' ' && !strings.HasPrefix(text, body)) {
+				text = text[1:]
+			}
+		}
+		previousEmpty = body == ""
+		text, ok = strings.CutPrefix(text, body)
+		if !ok {
+			return false, false
+		}
+	}
+	return text == "", text != ""
 }
 
 // sameAbove: the rows right above row are above (compared without trailing
