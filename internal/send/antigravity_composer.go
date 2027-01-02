@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 var (
@@ -14,8 +16,8 @@ var (
 	antigravityPasteMarker = regexp.MustCompile(`^\[Pasted text #\d+ (\+\d+ lines|\d+ chars)\]$`)
 	// antigravityStatusOnly is a footer of one right-aligned status row.
 	antigravityStatusOnly = regexp.MustCompile(`^[ \t]{8,}[^ \t\n][^\n]*$`)
-	// antigravityRule is the composer's border. Box corners are message text.
-	antigravityRule = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
+	// Only the lower border can have a usage indicator.
+	antigravityTopRule = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
 )
 
 // antigravityComposer splits a pane at its bottom two rules: the text (without
@@ -24,11 +26,13 @@ var (
 func antigravityComposer(lines []string) (first string, rest []string, below string, ok bool) {
 	bottom := len(lines)
 	for i := len(lines) - 1; i >= 0; i-- {
-		if !antigravityRule.MatchString(lines[i]) {
+		if bottom == len(lines) {
+			if tmux.IsAntigravityBottomRule(lines[i]) {
+				bottom = i
+			}
 			continue
 		}
-		if bottom == len(lines) {
-			bottom = i
+		if !antigravityTopRule.MatchString(lines[i]) {
 			continue
 		}
 		if first, ok := strings.CutPrefix(strings.TrimSpace(lines[i+1]), ">"); ok {
