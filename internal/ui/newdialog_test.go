@@ -165,7 +165,7 @@ func TestNewDialog_ModelInputForClaude(t *testing.T) {
 	if !strings.Contains(view, "Model ID") {
 		t.Fatal("claude new-session dialog should render a model input")
 	}
-	if !strings.Contains(view, "claude-opus-5-5") || !strings.Contains(view, "claude-sonnet-5") {
+	if !strings.Contains(view, "claude-opus-5-6") || !strings.Contains(view, "claude-sonnet-5-6") {
 		t.Fatalf("claude model hints should include current Claude versions: %q", view)
 	}
 
@@ -186,8 +186,8 @@ func TestNewDialog_ModelSuggestions_FilterAndSelectClaude(t *testing.T) {
 	d.modelInput.SetValue("opus")
 	d.filterModelSuggestions()
 
-	if len(d.modelSuggestions) == 0 || d.modelSuggestions[0] != "claude-opus-5-5" {
-		t.Fatalf("filtered model suggestions = %v, want claude-opus-5-5 first", d.modelSuggestions)
+	if len(d.modelSuggestions) == 0 || d.modelSuggestions[0] != "claude-opus-5-6" {
+		t.Fatalf("filtered model suggestions = %v, want claude-opus-5-6 first", d.modelSuggestions)
 	}
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeySpace}) // Space opens the list; Enter advances (newdialog_flow_test.go)
 	if !d.IsModelSuggestionsActive() {
@@ -202,8 +202,8 @@ func TestNewDialog_ModelSuggestions_FilterAndSelectClaude(t *testing.T) {
 	}
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
-	if got := d.GetLaunchModelID(); got != "claude-opus-5-5" {
-		t.Fatalf("GetLaunchModelID() = %q, want claude-opus-5-5", got)
+	if got := d.GetLaunchModelID(); got != "claude-opus-5-6" {
+		t.Fatalf("GetLaunchModelID() = %q, want claude-opus-5-6", got)
 	}
 	// Accepting a model advances focus off the model field. The exact next
 	// target depends on the focus order rebuildFocusTargets produces — Path
@@ -233,7 +233,8 @@ func TestPreselectDefaultModel(t *testing.T) {
 		want   string
 	}{
 		{"in catalog is honored", withModel("claude-opus-5"), "claude", "claude-opus-5"},
-		{"newest Opus is honored", withModel("claude-opus-5-5"), "claude", "claude-opus-5-5"},
+		{"newest Opus is honored", withModel("claude-opus-5-6"), "claude", "claude-opus-5-6"},
+		{"newest Sonnet is honored", withModel("claude-sonnet-5-6"), "claude", "claude-sonnet-5-6"},
 		{"older in-catalog ID still honored", withModel("claude-opus-4-8"), "claude", "claude-opus-4-8"},
 		{"unknown ID passes through", withModel("claude-opus-9"), "claude", "claude-opus-9"},
 		{"bare alias passes through", withModel("opus"), "claude", "opus"},
