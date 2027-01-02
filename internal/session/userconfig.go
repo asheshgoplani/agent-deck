@@ -4627,6 +4627,9 @@ type DockerSettings struct {
 	// MemoryLimit is the default memory limit for sandboxed containers (e.g. "4g").
 	MemoryLimit string `toml:"memory_limit,omitempty"`
 
+	// GroupAdd lists supplementary groups for new Docker sandboxes as numeric GID strings or image group names. Default is empty.
+	GroupAdd []string `toml:"group_add,omitempty"`
+
 	// VolumeIgnores is a list of directories to exclude from the project mount.
 	VolumeIgnores []string `toml:"volume_ignores,omitempty"`
 

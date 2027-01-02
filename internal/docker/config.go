@@ -161,6 +161,8 @@ type ContainerConfig struct {
 	// Set it for non-root images.
 	containerHome string
 
+	groupAdd []string
+
 	// Multi-repo sessions reserve /workspace for the collection of repos.
 	multiRepo bool
 	// Options cannot return errors. Preserve invalid names until Create.
@@ -296,6 +298,13 @@ func WithSSH(path string) ContainerConfigOption {
 			containerPath: cfg.containerHome + "/.ssh",
 			readOnly:      true,
 		})
+	}
+}
+
+// WithGroupAdd passes supplementary GIDs or image group names to Docker.
+func WithGroupAdd(groups []string) ContainerConfigOption {
+	return func(cfg *ContainerConfig) {
+		cfg.groupAdd = append(cfg.groupAdd, groups...)
 	}
 }
 

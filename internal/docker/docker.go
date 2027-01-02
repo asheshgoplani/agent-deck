@@ -158,6 +158,10 @@ func (c *Container) Create(ctx context.Context, cfg *ContainerConfig) (string, e
 		"--tmpfs", "/var/tmp:rw,noexec,nosuid,size=128m",
 	}
 
+	for _, group := range cfg.groupAdd {
+		args = append(args, "--group-add", group)
+	}
+
 	// Node.js and npm require writable cache directories. The container runs as
 	// host UID:GID, so set tmpfs ownership explicitly; otherwise Docker creates
 	// root-owned 0755 tmpfs mounts and npm fails with EACCES under /root/.npm.
