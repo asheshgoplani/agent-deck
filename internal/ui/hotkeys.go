@@ -33,6 +33,7 @@ const (
 	// reorders the list immediately, remote rows included.
 	hotkeySortOrder       = "sort_order"
 	hotkeyMarkUnread      = "mark_unread"
+	hotkeyMarkRead        = "mark_read" // #3823: mark a waiting session seen without attaching
 	hotkeyQuickApprove    = "quick_approve"
 	hotkeyPromptSession   = "prompt_session" // #1410: prompt the highlighted session without attaching
 	hotkeyQueueMessage    = "queue_message"
@@ -175,6 +176,7 @@ var hotkeyActionOrder = []string{
 	hotkeyCycleTimeFilter,
 	hotkeySortOrder,
 	hotkeyMarkUnread,
+	hotkeyMarkRead,
 	hotkeyQuickApprove,
 	hotkeyPromptSession,
 	hotkeyQueueMessage,
@@ -240,6 +242,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyCycleTimeFilter:  "*",
 	hotkeySortOrder:        "alt+s",
 	hotkeyMarkUnread:       "u",
+	hotkeyMarkRead:         "alt+u",
 	hotkeyQuickApprove:     "a",
 	hotkeyPromptSession:    "o",
 	hotkeyQueueMessage:     "Q",

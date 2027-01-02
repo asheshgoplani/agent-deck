@@ -179,6 +179,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`secrets rm`](#agent-deck-secrets-rm)
   - [`secrets set`](#agent-deck-secrets-set)
 - [`session`](#agent-deck-session)
+  - [`session ack`](#agent-deck-session-ack)
   - [`session annotate`](#agent-deck-session-annotate)
   - [`session approve`](#agent-deck-session-approve)
   - [`session archive`](#agent-deck-session-archive)
@@ -4007,6 +4008,7 @@ Commands:
   handoff <id>            Build a cross-tool handoff prompt from the session's conversation (read-only)
   switch-preview <id>     Preview switch capability, fidelity and refusals (read-only, no mutation)
   attach <id>             Attach to session interactively
+  ack <id>                Mark a waiting session as seen without attaching (--json)
   focus <id> [--attach]   Signal the running TUI to select (or --attach) a session (--remote <name> for a remote's session)
   recent [--limit N]      List sessions most-recently-used first (same last_accessed the TUI's alternate/MRU keys use)
   show [id]               Show session details (auto-detect current if no id)
@@ -4104,6 +4106,28 @@ Set examples:
   agent-deck session set my-project tool-session-id "019f683f-..."
   agent-deck session set my-project tool claude
   agent-deck session set my-project wrapper "nvim +'terminal {command}'"
+```
+
+## agent-deck session ack
+
+```text
+Usage: agent-deck session ack <id|title> [options]
+
+Mark a waiting session as seen without attaching to it. A waiting (yellow)
+session turns idle (grey); a running, starting, idle or stopped one is left
+as it is. Nothing is typed into the session and its terminal is not resized.
+
+A turn that ends after the command starts stays unseen: it is a turn you
+have not looked at yet.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Quiet mode
+
+Examples:
+  agent-deck session ack worker
+  agent-deck session ack worker --json
 ```
 
 ## agent-deck session annotate

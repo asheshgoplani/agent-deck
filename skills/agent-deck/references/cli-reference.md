@@ -402,6 +402,14 @@ agent-deck session attach [--shell tmux|window] <id|title>
 
 Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching. A session queued behind a group's `--max-concurrent` cap has no pane yet: attach exits 1 with `Error: session '<title>' is queued until group '<group>' has a free slot` (other stopped sessions: `is not running`).
 
+### session ack
+
+```bash
+agent-deck session ack <id|title> [--json] [-q]
+```
+
+Marks a waiting (yellow) session seen (grey) without attaching to it, so nothing is typed into the session and its terminal is not resized. It applies the rule `session attach` applies before it shows a session: only a waiting session turns seen; a running, starting, idle or stopped one is left as it is and the command exits 0 with `acknowledged: false`. The visit time is taken before the status is read, so a turn that ends after the command starts stays unseen. `--json` reports `session_id`, `session_title`, `acknowledged` and `status` (the session's status after the command: `idle` once seen, `waiting` when a turn that ended after the visit keeps it waiting, or the unchanged status of a session that was not waiting). Unknown names exit 2. The TUI key is `Alt+u` (`mark_read`).
+
 ### session focus
 
 ```bash

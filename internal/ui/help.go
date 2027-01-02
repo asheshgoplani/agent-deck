@@ -376,6 +376,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	// not a home-screen key); empty label when disabled drops the row.
 	scrollbackKey := ResolvedScrollbackTrigger(session.GetHotkeyOverrides()).Label()
 	unreadKey := h.key(hotkeyMarkUnread, "u")
+	readKey := h.key(hotkeyMarkRead, "alt+u")
 	quickApproveKey := h.key(hotkeyQuickApprove, "a")
 	promptSessionKey := h.key(hotkeyPromptSession, "o")
 	queueMessageKey := h.key(hotkeyQueueMessage, "Q")
@@ -498,6 +499,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{"O", "Toggle preview orientation (right / below — portrait monitors)"},
 				{"< / >", "Shrink / grow preview pane by 5% (drag divider with mouse; vertical in below-orientation)"},
 				{unreadKey, "Mark unread"},
+				{readKey, "Mark read"},
 				{quickApproveKey, "Quick approve (send '1' to Claude)"},
 				{promptSessionKey, "Send a message (a busy Claude session queues it; Ctrl+X E opens editor)"},
 				{queueMessageKey, "Queue message for after the current turn"},

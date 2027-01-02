@@ -97,6 +97,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `O` | Toggle preview orientation (right / below — portrait monitors) |
 | `<` / `>` | Shrink / grow preview pane by 5% (or drag the divider with the mouse) |
 | `u` | Mark unread, idle -> waiting (**rebindable**) |
+| `Alt+u` | Mark read: a waiting session turns idle (seen) without attaching, like `session ack` (`mark_read`, **rebindable**; remote rows say it is not available) |
 | `a` | Quick approve — sends `1` to Claude (**rebindable**) |
 | `o` | Prompt session — send a message without attaching, on a local or remote session row (**rebindable**) |
 | `Q` | Queue a message for after the current turn, on a local or remote session row (`queue_message`, **rebindable**) |
