@@ -746,6 +746,10 @@ func buildSandboxConfig(
 		}
 	}
 
+	if userCfg != nil && len(userCfg.Docker.GroupAdd) > 0 {
+		configOpts = append(configOpts, docker.WithGroupAdd(userCfg.Docker.GroupAdd))
+	}
+
 	if userCfg != nil && len(userCfg.Docker.VolumeIgnores) > 0 {
 		configOpts = append(configOpts, docker.WithVolumeIgnores(userCfg.Docker.VolumeIgnores))
 	}

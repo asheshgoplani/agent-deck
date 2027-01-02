@@ -59,6 +59,7 @@ cpu_limit = ""
 memory_limit = ""
 mount_ssh = false
 environment = []
+group_add = []
 volume_ignores = []
 ```
 
@@ -74,9 +75,38 @@ volume_ignores = []
 | `memory_limit` | `""` | Memory limit (e.g. `"4g"`) |
 | `mount_ssh` | `false` | Mount `~/.ssh/` read-only into containers |
 | `environment` | `[]` | Host env var names to pass into containers |
+| `group_add` | `[]` | Supplementary groups for new sandboxes, one Docker `--group-add` per entry. Use numeric GID strings such as `["2000"]` for host shares. Docker resolves names inside the image. |
 | `volume_ignores` | `[]` | Directories to exclude from project mount |
 
 See the full [Configuration Reference](config-reference.md) for details.
+
+## Shared group permissions
+
+Agent Deck passes your host UID and primary GID to Docker. It does not
+automatically forward supplementary groups. For a shared cache that grants
+write access to group `shared`, run `getent group shared` on the Linux host.
+If the third field is `2000`, add this setting to your existing Docker section.
+
+```toml
+[docker]
+group_add = ["2000"]
+```
+
+Quote numeric IDs. A group name can map to a different GID in the image,
+and a missing name can prevent the sandbox from starting. With rootless
+Docker or user namespace remapping, container GIDs may map to different
+host GIDs.
+
+Recreate the container after adding or removing groups. Restarting the
+same container keeps its original groups. Run `docker exec <container> id -G`
+to verify the result.
+
+Docker does not check your host group membership. Each listed group applies
+to every new sandbox using this configuration and can grant access across
+all its mounts. List only the groups needed. Read-only mounts stay read-only.
+Group membership alone does not ensure that new files are group-writable.
+For a shared cache, check the directory's group inheritance and file creation
+permissions as well.
 
 ## Volume Mounts
 

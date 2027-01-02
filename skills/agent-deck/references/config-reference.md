@@ -576,6 +576,7 @@ mount_ssh = false              # Mount ~/.ssh read-only into container
 auto_cleanup = true            # Remove containers on session kill
 seed_credentials_from_keychain = false  # macOS: copy the Keychain Claude token into a new sandbox once (forks the host login, see sandbox.md)
 environment = []               # Host env vars to pass into container
+group_add = []                 # Supplementary groups, e.g. ["2000"]
 volume_ignores = []            # Directories to exclude from project mount
 ```
 
@@ -589,6 +590,7 @@ volume_ignores = []            # Directories to exclude from project mount
 | `auto_cleanup` | bool | `true` | Remove sandbox containers when sessions are killed. Automatic maintenance always leaves containers and their seed files in place. |
 | `seed_credentials_from_keychain` | bool | `false` | macOS only. Copy the Claude Code Keychain token into a sandbox that has no `.credentials.json` yet. Off, the sandbox logs in on its own (`/login` inside the sandbox). On, the one-time copy forks the host's OAuth refresh chain once; see the single-owner rule in the sandbox reference. |
 | `environment` | array | `[]` | Host environment variable names to forward into containers. |
+| `group_add` | array of strings | `[]` | Supplementary groups for new sandboxes, one Docker `--group-add` per entry. Use numeric GID strings such as `["2000"]` for host shares. Docker resolves names inside the image. |
 | `volume_ignores` | array | `[]` | Use single directory names to exclude from the project bind mount (e.g. `["node_modules", ".git"]`). Their destinations must be distinct from repository mounts and extra volumes. |
 
 ## [worktree] Section
