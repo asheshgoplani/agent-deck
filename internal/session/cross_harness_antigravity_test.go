@@ -13,6 +13,14 @@ import (
 
 const switchAgyID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
+func TestCrossHarnessStoppedAntigravityKeepsJournal(t *testing.T) {
+	journal := &crossHarnessJournal{Launched: true, Target: FreshTargetIdentity{Tool: "antigravity"}}
+	stopped := &Instance{Tool: "antigravity", Status: StatusStopped}
+	if crossHarnessTargetAbandoned(journal, stopped, journal.Target) || !crossHarnessTargetAbandoned(journal, nil, journal.Target) {
+		t.Fatal("only a removed Antigravity target should allow a second delivery")
+	}
+}
+
 func stubSwitchAgyPath(t *testing.T) {
 	t.Helper()
 	old := lookPathHarness
@@ -269,6 +277,9 @@ command = "/opt/tools/agy-wrapper --mode plan"
 		strings.Contains(command, "never-run") || strings.Contains(command, "echo unsafe") ||
 		strings.Contains(command, plan.PayloadPath) || strings.Contains(command, "agent-deck-handoff") {
 		t.Fatalf("unsafe launch command=%q embedded=%t err=%v", command, embedded, err)
+	}
+	if _, err := antigravitySwitchExecutable("env MODE=plan ./agy-wrapper"); err == nil {
+		t.Fatal("accepted a relative Antigravity executable")
 	}
 	for _, selector := range []string{"--conversation=" + switchAgyID, "--resume", "--continue", "--fork"} {
 		if _, err := antigravitySwitchExecutable("agy " + selector); err == nil {

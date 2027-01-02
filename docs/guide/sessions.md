@@ -129,6 +129,75 @@ and, once confirmed, runs the remote's own `session switch`; transcripts and
 credentials never leave the remote. See
 [docs/REMOTE-COMMANDS.md](../../docs/REMOTE-COMMANDS.md#switching-a-remote-sessions-account-or-harness).
 
+#### Switch a session's harness with a portable handoff
+
+`agent-deck session switch <session> --to-harness <claude|codex|pi|antigravity> --confirm-context-loss`
+moves a session from Claude, Codex, Pi, Antigravity, Gemini, or OpenCode to a fresh
+target. The target receives a bounded portable handoff built from
+the exact source transcript, then supersedes the source row (archived and
+reversible). It never resumes the old provider's native session.
+
+The handoff follows the t3code portable-handoff algorithm: the newest user and
+assistant turns, the original request, the latest command/file activity, and
+other conversation turns are selected under the `--max-bytes` budget (default
+32000). Commands, file edits, and tool calls are listed with exit codes and
+status; an oversized newest user/assistant turn is truncated and marked
+`[truncated]` rather than dropped, and a transcript with no readable
+conversation is refused. A fixed preamble of about 1 KB comes on top of the
+budget. Pi uses the last persisted branch. Antigravity sources transfer only a
+bounded tail of user requests and completed answers.
+
+**What reaches the target's provider:** your and the assistant's messages, the
+text of commands, the inputs of other tool calls (up to 1000 bytes each), the
+names of changed files, and the session's title, group and working directory.
+Thinking traces, attachments, file contents from edits, raw tool state, and the
+harness's own login files are not sent. **Tool output is omitted by default**;
+`--include-tool-output` opts into a bounded 2000-byte tail. Common secret shapes
+(tokens, bearer headers, key and password assignments, private keys, URL
+credentials) are redacted everywhere, but that is a pattern filter, not a
+guarantee: a secret in another form, in a message or a command, is sent as is.
+Omitted items stay referenced by ID in the source transcript, and
+`--message "<next request>"` reserves room for your next prompt and appends it
+unchanged so the target continues immediately (leading/trailing whitespace is
+preserved). Use `--max-chars` in `switch-preview` for the same byte budget as
+`--max-bytes` in `switch`. Preview omits the request text and configured launcher
+arguments in both human and JSON output. Omitted history can be recovered from the source transcript or
+with `agent-deck recall` when the index is enabled.
+
+```bash
+agent-deck session switch-preview my-project --to-harness codex \
+    --message "Add the regression test and run it" --json
+agent-deck session switch my-project --to-harness codex --confirm-context-loss \
+    --message "Add the regression test and run it"
+agent-deck session switch my-project --to-harness codex --confirm-context-loss \
+    --include-tool-output
+```
+
+The TUI exposes the same move in the Edit Session dialog (`Shift+P`): choose a
+different target harness and confirm the loss disclosure (tool output is not
+included from the TUI). Gemini and OpenCode are supported handoff sources;
+OpenCode support covers the legacy JSON storage tree only (SQLite-backed
+OpenCode sessions are refused explicitly). Fresh switch targets are Claude,
+Codex, Pi, and Antigravity. Remote sessions still refuse this locally and switch on their
+own host; `--message` and `--include-tool-output` are host-local and are not
+forwarded by `agent-deck remote <name> session switch`.
+
+Configure an executable on `PATH` or an absolute path. Relative paths such as
+`./wrapper` can refer to a different file in the target project and are refused.
+For Claude, the target uses the same command as a restart: conductor override,
+then the nearest group override, then the global command.
+For Claude, Codex and Pi, the executable can start with `~/` or `$HOME/`.
+Arguments are passed literally, including `--model opus[1m]`.
+Use an absolute path for a settings argument. Put shell expansions, globs,
+operators, redirections, aliases, `exec`, `command` or a leading `VAR=value`
+inside a wrapper script.
+
+To retry a pending switch, use the source session ID and the same options.
+The target keeps its staged handoff even if the transcript becomes unreadable.
+Removing the target and switching again creates a handoff from the current
+source. A replacement Claude session gets a new ID so its predecessor's
+transcript stays intact.
+
 ### Session naming
 
 Titles and groups answer different questions — "what is this, at a glance?" versus "why do these sessions belong together?" — and each has its own controls.

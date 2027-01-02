@@ -15,6 +15,16 @@ import (
 // expansion (variables, globs, command substitutions, or operators). The
 // boolean is false for an unterminated quote or trailing escape.
 func Split(command string) ([]string, bool) {
+	return split(command, false)
+}
+
+// SplitSimple is Split for direct execution. Reject shell operators and
+// expansions, but keep quoted or escaped literals.
+func SplitSimple(command string) ([]string, bool) {
+	return split(command, true)
+}
+
+func split(command string, simple bool) ([]string, bool) {
 	var words []string
 	var word strings.Builder
 	inWord := false
@@ -29,7 +39,7 @@ func Split(command string) ([]string, bool) {
 		}
 	}
 
-	for _, r := range command {
+	for i, r := range command {
 		if escaped {
 			escaped = false
 			inWord = true
@@ -61,6 +71,9 @@ func Split(command string) ([]string, bool) {
 			inWord = true
 			continue
 		}
+		if simple && (r == '`' || (r == '$' && startsExpansion(command[i+1:]))) {
+			return nil, false
+		}
 		if quote == '"' {
 			if r == '"' {
 				quote = 0
@@ -74,6 +87,13 @@ func Split(command string) ([]string, bool) {
 		case r == '\'' || r == '"':
 			quote = r
 			inWord = true
+		case simple && r == '[' && strings.HasPrefix(command[i:], "[1m]") &&
+			((len(words) > 0 && words[len(words)-1] == "--model") || strings.HasPrefix(word.String(), "--model=")):
+			// A model's context suffix is literal in the direct argv.
+			word.WriteRune(r)
+			inWord = true
+		case simple && (strings.ContainsRune(";&|<>()\n*?[{", r) || (!inWord && (r == '#' || r == '~'))):
+			return nil, false
 		case unicode.IsSpace(r):
 			flush()
 		default:
@@ -86,6 +106,14 @@ func Split(command string) ([]string, bool) {
 	}
 	flush()
 	return words, true
+}
+
+func startsExpansion(afterDollar string) bool {
+	if afterDollar == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(afterDollar)
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_({[?*$@!#-'\"", r)
 }
 
 // CommandSpan is one simple command's text and its byte range in the original

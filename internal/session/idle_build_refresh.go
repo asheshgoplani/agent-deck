@@ -270,7 +270,7 @@ func (d *TransitionDaemon) runIdleBuildRefreshPass(profile string, instances []*
 			LastStartedAt:   inst.LastStartedAt,
 		}
 		if c.Tool == "claude" || c.Tool == "codex" {
-			cmd := idleRefreshCommand(inst)
+			cmd := resolvedSessionCommand(inst)
 			b, ok := builds[cmd]
 			if !ok {
 				b, _ = resolveToolBuild(cmd)
@@ -364,8 +364,8 @@ func idleRefreshConversationID(inst *Instance) string {
 	return inst.ClaudeSessionID
 }
 
-// idleRefreshCommand is the tool command a restart of inst would launch.
-func idleRefreshCommand(inst *Instance) string {
+// resolvedSessionCommand is the tool command a restart of inst would launch.
+func resolvedSessionCommand(inst *Instance) string {
 	if cmd := strings.TrimSpace(inst.Command); cmd != "" && cmd != inst.Tool {
 		return cmd
 	}

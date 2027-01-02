@@ -4,7 +4,8 @@ Manage remote agent-deck instances.
 Run commands: agent-deck remote <name> <command> [arguments]
   Use remote exec <name> <command> when a name matches a management command.
   list/status/health, show/output/send, add/launch, session start/stop/restart/fork/archive/unarchive/set,
-  session switch/switch-preview/switch-account (runs on the remote; its own accounts and harnesses),
+  session switch/switch-preview/switch-account (runs on the remote; its own accounts and harnesses;
+    --message and --include-tool-output are host-local and not forwarded),
   recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,
   session queue list/release/cancel (queue entry IDs; --json supported),
   session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),

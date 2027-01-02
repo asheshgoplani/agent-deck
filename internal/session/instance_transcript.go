@@ -2101,20 +2101,32 @@ func (i *Instance) getPiLastResponse() (*ResponseOutput, error) {
 	return parsePiLastAssistantMessage(data)
 }
 
-func parsePiLastAssistantMessageLinear(data []byte) (*ResponseOutput, error) {
+func lastPiAssistantMessage(lines [][]byte) (*ResponseOutput, error) {
 	type contentPart struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	var sessionID string
-	var last *ResponseOutput
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
+	// The validated branch starts with the header, when present. Search
+	// backwards so old tool payloads don't need to be decoded a second time.
+	var header struct {
+		Type string `json:"type"`
+		ID   string `json:"id"`
+	}
+	for _, line := range lines {
+		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &header) == nil {
+			if header.Type != "session" {
+				header.ID = ""
+			}
+			break
+		}
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var event struct {
 			Type      string `json:"type"`
-			ID        string `json:"id"`
 			Timestamp string `json:"timestamp"`
 			Message   struct {
 				Role    string        `json:"role"`
@@ -2122,10 +2134,6 @@ func parsePiLastAssistantMessageLinear(data []byte) (*ResponseOutput, error) {
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &event) != nil {
-			continue
-		}
-		if event.Type == "session" {
-			sessionID = event.ID
 			continue
 		}
 		if event.Type != "message" || event.Message.Role != "assistant" {
@@ -2138,16 +2146,13 @@ func parsePiLastAssistantMessageLinear(data []byte) (*ResponseOutput, error) {
 			}
 		}
 		if len(text) != 0 {
-			last = &ResponseOutput{
+			return &ResponseOutput{
 				Tool: "pi", Role: "assistant", Content: strings.Join(text, "\n"),
-				Timestamp: event.Timestamp, SessionID: sessionID,
-			}
+				Timestamp: event.Timestamp, SessionID: header.ID,
+			}, nil
 		}
 	}
-	if last == nil {
-		return nil, fmt.Errorf("no assistant response found in Pi session")
-	}
-	return last, nil
+	return nil, fmt.Errorf("no assistant response found in Pi session")
 }
 
 // getTerminalLastResponse extracts the last response from terminal output

@@ -5,6 +5,26 @@ import (
 	"testing"
 )
 
+func TestSplitSimple(t *testing.T) {
+	if got, ok := SplitSimple(`a --model opus[1m] --model=sonnet[1m]`); !ok || !reflect.DeepEqual(got, []string{"a", "--model", "opus[1m]", "--model=sonnet[1m]"}) {
+		t.Fatalf("model arguments: %q, %t", got, ok)
+	}
+	for _, command := range []string{"a --model opus[abc]", "a config[1m].json"} {
+		if _, ok := SplitSimple(command); ok {
+			t.Errorf("accepted glob in %q", command)
+		}
+	}
+	for _, command := range []string{"a&b", "a;b", "a\nb", "a # comment", "a|b", "a>log", "a `b`", `a "$(b)"`, `a ~/x`, `a "$HOME/x"`, `a ${VAR}`, `a *.json`, `a {1,2}`} {
+		if _, ok := SplitSimple(command); ok {
+			t.Errorf("accepted shell syntax in %q", command)
+		}
+	}
+	got, ok := SplitSimple(`a '$(b)' "a && b" \> '$HOME' "\$HOME" "~/x" \*`)
+	if !ok || !reflect.DeepEqual(got, []string{"a", "$(b)", "a && b", ">", "$HOME", "$HOME", "~/x", "*"}) {
+		t.Fatalf("quoted or escaped literals: %q, %t", got, ok)
+	}
+}
+
 func TestSplit(t *testing.T) {
 	tests := []struct {
 		command string

@@ -582,9 +582,13 @@ func (h *Home) switchSessionHarnessWithOptions(sessionID, harness, account strin
 		}
 		target := session.SwitchPreviewTarget{Harness: harness, Account: account}
 		sourceSnapshot := h.switchSourceSnapshot(inst)
-		preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, session.DefaultHandoffMaxChars, &sourceSnapshot)
+		preview := session.PreflightSwitch(cfg, inst, target, &sourceSnapshot)
 		msg := baseMsg
-		if preview.Execution == session.ExecutionPlanned && preview.Refusal == nil {
+		if preview.Refusal != nil {
+			msg.err = fmt.Errorf("switch refused [%s]: %s", preview.Refusal.Code, preview.Refusal.Message)
+			return msg
+		}
+		if preview.Execution == session.ExecutionPlanned {
 			crossResult, err := session.ExecuteCrossHarnessSwitch(context.Background(), cfg, inst, session.CrossHarnessSwitchOptions{Target: target, SourceSnapshot: &sourceSnapshot}, session.CrossHarnessSwitchDependencies{
 				Store:           session.StorageCrossHarnessTargetStore{Storage: h.storage},
 				Lifecycle:       session.InstanceCrossHarnessLifecycle{},
