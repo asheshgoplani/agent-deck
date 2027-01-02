@@ -71,6 +71,30 @@ func TestPromptGuardOpenComposerAllowsBodyAndEnter(t *testing.T) {
 	}
 }
 
+func TestPromptGuardPiFooterAllowsBodyAndEnter(t *testing.T) {
+	const idle = "────────────────\n >\n────────────────\nmodel | Session $0.00\nbranch | MCP: 9 servers enabled\n"
+	pane := &mockSendRetryTarget{panes: []string{idle}}
+	guard := &promptGuardTarget{sendRetryTarget: pane, tool: "pi"}
+	if err := guard.SendKeysAndEnter("ordinary message"); err != nil {
+		t.Fatal(err)
+	}
+	if guard.typedBatches != 2 || pane.sendKeysCalls != 1 || guard.refused {
+		t.Fatalf("batches=%d body=%d refused=%v", guard.typedBatches, pane.sendKeysCalls, guard.refused)
+	}
+}
+
+func TestPromptGuardPiScrolledDraftRefusesBeforeTyping(t *testing.T) {
+	const scrolled = "──────────────── ↑ 3 more ────────────────\n\n\n\n──────────────────────────────────────────\n~/project\n0.0%/1.0M (auto)\n"
+	pane := &mockSendRetryTarget{panes: []string{scrolled}}
+	guard := &promptGuardTarget{sendRetryTarget: pane, tool: "pi"}
+	if err := guard.SendKeysAndEnter("ordinary message"); err == nil {
+		t.Fatal("scrolled draft should refuse before typing")
+	}
+	if guard.typedBatches != 0 || pane.sendKeysCalls != 0 || pane.sendEnterCalls != 0 {
+		t.Fatalf("batches=%d body=%d enter=%d", guard.typedBatches, pane.sendKeysCalls, pane.sendEnterCalls)
+	}
+}
+
 func TestGuardedSendKeepsOrdinaryDeliveryEvidence(t *testing.T) {
 	tun := testGuardTuning(sendRetryOptions{maxRetries: 2, checkDelay: 0, verifyDelivery: true})
 	tun.guardHold = 0

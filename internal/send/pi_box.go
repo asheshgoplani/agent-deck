@@ -26,10 +26,11 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 	for _, mark := range []string{">", "❯"} {
 		if rest, marked := strings.CutPrefix(held, mark); marked && (own == nil || !strings.HasPrefix(own.want, mark)) {
 			held = rest // an extension's input marker
+			break
 		}
 	}
 	if own == nil {
-		return held == "", false
+		return tmux.PiInputEmpty(content), false
 	}
 	if strings.Contains(own.want, "────") && tmux.PiInputHolds(content, func(rows []string) bool {
 		return squash(strings.Join(rows, "")) == own.want

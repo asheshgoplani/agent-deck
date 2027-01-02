@@ -91,6 +91,9 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 	case "omp":
 		return d.hasOMPPrompt(content)
 
+	case "pi":
+		return d.hasPiPrompt(content)
+
 	case "devin":
 		return d.hasDevinPrompt(content)
 

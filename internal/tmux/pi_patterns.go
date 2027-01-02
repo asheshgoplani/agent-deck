@@ -5,6 +5,23 @@ import (
 	"strings"
 )
 
+// hasPiPrompt reads the editor rather than the final pane row: Pi's stock
+// footer and extensions such as pi-powerline-footer render below the input.
+// Questions replace the editor, so only an empty box is safe before typing.
+func (d *PromptDetector) hasPiPrompt(content string) bool {
+	content = StripANSI(content)
+	s := &Session{Command: "pi"}
+	if s.hasBusyIndicator(content) {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if strings.TrimSpace(lines[len(lines)-1]) == "pi>" {
+		return true // legacy Pi prompt, before the bordered editor
+	}
+	_, ok := PiEditorBody(content)
+	return ok && PiInputEmpty(content)
+}
+
 // piBusyPatternContent blanks complete fenced examples while preserving line
 // positions in the original 25-line tail window. An unmatched fence is left intact:
 // a streaming answer must not hide the live interrupt bar beneath it.
@@ -170,22 +187,55 @@ var piTitledBorder = regexp.MustCompile(`^──+ \S.* ──+$`)
 // a box that shows only a part of its text ("─── ↑ 3 more ───"). content must
 // be ANSI-stripped.
 func PiInputRows(content string) (rows []string, scrolled, ok bool) {
-	piInputBoxes(content, func(r []string, s bool) bool {
+	piInputBoxes(content, func(r []string, s bool, _ string) bool {
 		rows, scrolled, ok = r, s, true
 		return true
 	})
 	return rows, scrolled, ok
 }
 
+// PiInputEmpty reports an unscrolled, empty editor (or one extension marker).
+// A second same-width top within the editor's 12-row bound makes the empty
+// candidate ambiguous: an interior draft rule may hide text above it. Refuse
+// that frame before typing. Wider Powerline header rules are separate panels.
+// content must be ANSI-stripped.
+func PiInputEmpty(content string) bool {
+	empty, width := false, 0
+	piInputBoxes(content, func(rows []string, scrolled bool, top string) bool {
+		if len(rows) > 12 {
+			return true
+		}
+		if width == 0 {
+			if scrolled {
+				return true
+			}
+			switch strings.TrimSpace(strings.Join(rows, "\n")) {
+			case "", ">", "❯":
+				empty = true
+				width = len([]rune(strings.TrimSpace(top)))
+				return false // check for another plausible editor top
+			default:
+				return true
+			}
+		}
+		if scrolled || len([]rune(strings.TrimSpace(top))) == width {
+			empty = false
+			return true
+		}
+		return false
+	})
+	return empty
+}
+
 // PiInputHolds reports whether is accepts the rows of pi's input box. A typed
 // text can have a line that looks like a border, so every upper border counts.
 func PiInputHolds(content string, is func(rows []string) bool) bool {
-	return piInputBoxes(content, func(rows []string, _ bool) bool { return is(rows) })
+	return piInputBoxes(content, func(rows []string, _ bool, _ string) bool { return is(rows) })
 }
 
 // piInputBoxes calls yield with the rows between the last border and each
 // border above it, from the nearest on, until it returns true.
-func piInputBoxes(content string, yield func(rows []string, scrolled bool) bool) bool {
+func piInputBoxes(content string, yield func(rows []string, scrolled bool, top string) bool) bool {
 	lines := strings.Split(strings.TrimRight(content, " \n"), "\n")
 	nonBlank := 0
 	for lower := len(lines) - 1; lower > 0 && nonBlank < 16; lower-- {
@@ -200,7 +250,7 @@ func piInputBoxes(content string, yield func(rows []string, scrolled bool) bool)
 		for upper := lower - 2; upper >= 0; upper-- {
 			if isPiComposerBorder(lines[upper]) || piTitledBorder.MatchString(strings.TrimSpace(lines[upper])) {
 				found = true
-				if yield(lines[upper+1:lower], strings.ContainsAny(lines[upper]+lines[lower], "↑↓")) {
+				if yield(lines[upper+1:lower], strings.ContainsAny(lines[upper]+lines[lower], "↑↓"), lines[upper]) {
 					return true
 				}
 			}
