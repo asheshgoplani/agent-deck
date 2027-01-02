@@ -366,8 +366,17 @@ func handleSessionSend(profile string, args []string) {
 		}
 	}
 	if err := session.MessageRefusal(inst.Tool, message); err != nil {
-		out.ErrorWithData(err.Error(), ErrCodeDeliveryFailed,
-			map[string]interface{}{"delivery": deliveryComposerBlocked, "submitted": false, "untyped": true})
+		data := map[string]interface{}{"delivery": deliveryComposerBlocked, "submitted": false, "untyped": true}
+		if errors.Is(err, send.ErrCodexInputTooLong) {
+			// The final tagged text exceeds Codex's whole-input limit.
+			// Refuse before queueing or reserving an acceptance marker:
+			// Codex would keep the rejected input in its composer.
+			data = (sendDeliveryResult{delivery: deliveryLineTooLong, final: true}).jsonFields()
+			data["untyped"] = true
+			data["session_id"] = inst.ID
+			data["session_title"] = inst.Title
+		}
+		out.ErrorWithData(err.Error(), ErrCodeDeliveryFailed, data)
 		exitCLI(1)
 	}
 	// Cost budgets (prime-agent adoption C9): with [costs.budgets]
