@@ -63,7 +63,7 @@ export function Topbar() {
       <div class="top-mid">
         <button class="top-search" onClick=${() => (paletteOpenSignal.value = true)}>
           <${Icon} d=${ICONS.search} size=${13}/>
-          <input readonly placeholder="Jump to session, search conversations, run command…"/>
+          <input readonly placeholder="Jump to session, run command…"/>
           <span class="kbd">⌘K</span>
         </button>
         <div class="top-tabs">
