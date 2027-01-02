@@ -1694,6 +1694,66 @@ func (s *StateDB) WriteStatusIfCurrent(id, expected, status, tool string) (bool,
 	return applied, err
 }
 
+// StatusSnapshot captures the persisted instance row before a live probe.
+type StatusSnapshot struct {
+	ID          string
+	Status      string
+	Tool        string
+	tmuxSession string
+	rest        string
+}
+
+// Keep the remaining instances columns together so the read and conditional
+// update use exactly the same projection. Preserve tool_data byte-for-byte,
+// including its SQLite storage class.
+const statusSnapshotRest = `json_array(
+	title, project_path, group_path, sort_order, command, wrapper,
+	tmux_socket_name, created_at, last_accessed, parent_session_id,
+	is_conductor, no_transition_notify, title_locked, worktree_path,
+	worktree_repo, worktree_branch, account, archived_at, auto_name,
+	auto_name_description, pin, last_sent_at, typeof(tool_data),
+	hex(tool_data), acknowledged, acknowledged_at
+)`
+
+// ReadStatusSnapshot returns a zero snapshot when the instance is missing.
+func (s *StateDB) ReadStatusSnapshot(id string) (StatusSnapshot, error) {
+	var row StatusSnapshot
+	err := s.db.QueryRow(`SELECT id, status, tool, tmux_session, `+statusSnapshotRest+`
+		FROM instances WHERE id = ?`, id).Scan(
+		&row.ID, &row.Status, &row.Tool, &row.tmuxSession, &row.rest,
+	)
+	if err == sql.ErrNoRows {
+		return StatusSnapshot{}, nil
+	}
+	return row, err
+}
+
+// WriteStatusIfUnchanged applies a probe verdict only if the entire observed
+// instance row still matches, including same-tool restart metadata.
+func (s *StateDB) WriteStatusIfUnchanged(row StatusSnapshot, status string) (bool, error) {
+	observe := loadStatusChangeObserver()
+	var applied bool
+	err := withBusyRetry(func() error {
+		applied = false
+		res, err := s.db.Exec(writeStatusSQL+`
+			AND status = ? AND tool = ? AND tmux_session = ?
+			AND `+statusSnapshotRest+` = ?`,
+			status, row.Tool, status, status, row.ID,
+			row.Status, row.Tool, row.tmuxSession, row.rest,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		applied = n > 0
+		return err
+	})
+	if err == nil && applied && row.Status != status && observe != nil {
+		observe(StatusChange{DBPath: s.path, ID: row.ID, TmuxSession: row.tmuxSession, From: row.Status, To: status, Tool: row.Tool, At: time.Now()})
+	}
+	return applied, err
+}
+
 // afterStatusRead is a test seam between WriteStatus's read of the prior
 // status and its update, where a second writer can interleave.
 var afterStatusRead func()

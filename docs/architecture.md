@@ -118,6 +118,7 @@ packages. Packages marked *(test-only)* are not linked into the binary.
 | `agentpaths` | XDG and legacy (`~/.agent-deck`) path resolution and migration; refuses real-home paths under `go test` |
 | `agents` | Portable role/post definitions (`agent-deck agents`) |
 | `atomicfile` | Symlink-preserving atomic writes for user config files |
+| `autostart` | Opt-in, once-per-boot session autostart registry, boot ledger, reconciler, and systemd/launchd service management (`agent-deck autostart`) |
 | `childenv` | Environment for child processes agent-deck spawns |
 | `clipboard` | Copy to the system clipboard, OSC 52 fallback |
 | `comms` | Comms Ledger: append-only per-profile message log with consumer cursors |
