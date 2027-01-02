@@ -229,16 +229,18 @@ func launchExitCode(instanceID string) (int, bool) {
 	return code, true
 }
 
-// commitLaunchToken stores the token prepareCommand minted for the launch
-// whose pane tmux just started or respawned (Start, RespawnPane), and drops
-// the previous launch's kept exit code (storeLaunchToken). Until then the
-// previous launch's token stays current: tmux still holds that launch's
-// pane (remain-on-exit) while a restart replaces it, and an exit code a
-// status pass samples from it in that window is the previous launch's, not
-// the new one's (issue #3603). A spawn that fails before its pane is
-// replaced keeps the token of the process still running. No-op when the
-// last prepareCommand minted nothing (not a Claude-compatible tool).
+// commitLaunchToken clears any prior observed-stop marker, stores the token
+// prepareCommand minted for the launch whose pane tmux just started or
+// respawned (Start, RespawnPane), and drops the previous launch's kept exit
+// code (storeLaunchToken). Until then the previous launch's token stays
+// current: tmux still holds that launch's pane (remain-on-exit) while a
+// restart replaces it, and an exit code a status pass samples from it in that
+// window is the previous launch's, not the new one's (issue #3603). A spawn
+// that fails before its pane is replaced keeps the token of the process still
+// running. Token storage is a no-op when the last prepareCommand minted nothing
+// (not a Claude-compatible tool).
 func (i *Instance) commitLaunchToken() {
+	i.ClearObservedStop()
 	if !i.launchTokenPending {
 		return
 	}

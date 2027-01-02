@@ -1,5 +1,7 @@
 package session
 
+import "fmt"
+
 // Group concurrency control (v1.9.1).
 //
 // Motivation: on 2026-05-08, a 9-worker parallel launch into a single group
@@ -64,6 +66,34 @@ func ShouldQueue(instances []*Instance, groupPath string, maxConcurrent int) boo
 		return false // unlimited: no tmux probe
 	}
 	return IsAtCap(CountLaunchSlotsHeldInGroup(instances, groupPath), maxConcurrent)
+}
+
+// GroupFullOfLive reports whether live sessions fill the group's cap. Unlike
+// ShouldQueue it does not trust a stored "running": after a reboot that row
+// can belong to a pane that is gone. An unreadable tmux server counts as live.
+func GroupFullOfLive(instances []*Instance, groupPath string, maxConcurrent int) bool {
+	if maxConcurrent <= 0 {
+		return false
+	}
+	live := 0
+	for _, inst := range instances {
+		if inst == nil || inst.GroupPath != groupPath || (inst.Status != StatusRunning && inst.Status != StatusStarting) {
+			continue
+		}
+		ts := inst.GetTmuxSession()
+		if ts == nil {
+			continue
+		}
+		if exists, err := ts.ProbeExists(); exists || err != nil {
+			live++
+		}
+	}
+	return IsAtCap(live, maxConcurrent)
+}
+
+// GroupFullMessage is the refusal of a start that must not queue.
+func GroupFullMessage(groupPath string, maxConcurrent int) string {
+	return fmt.Sprintf("group '%s' is at its limit of %d running session(s)", groupPath, maxConcurrent)
 }
 
 // FindNextQueued returns the oldest queued instance in the given group, or

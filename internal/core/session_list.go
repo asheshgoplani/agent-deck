@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/autostart"
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
@@ -77,6 +78,7 @@ type SessionRow struct {
 	ExtraArgs         []string       `json:"extra_args,omitempty" doc:"live"`
 	Color             string         `json:"color,omitempty" doc:"live"`
 	Favorite          bool           `json:"favorite,omitempty" doc:"live"`
+	Autostart         bool           `json:"autostart,omitempty" doc:"true when this local session is opted into once-per-boot autostart; absent otherwise"`
 	Archived          bool           `json:"archived" doc:"live"`
 	ArchivedAt        time.Time      `json:"archived_at,omitempty" doc:"live"`
 	SupersededBy      string         `json:"superseded_by,omitempty" doc:"live"`
@@ -163,6 +165,7 @@ func profileSessionRows(ctx context.Context, storage *session.Storage, profile s
 			rows = append(rows, staticSessionRow(inst, all, profile, transcripts))
 		}
 		fillSupervisedBy(rows, instances, supervision)
+		fillAutostart(rows, profile)
 		return rows, nil
 	}
 
@@ -176,6 +179,7 @@ func profileSessionRows(ctx context.Context, storage *session.Storage, profile s
 	session.RefreshInstancesForCLIStatus(refresh)
 	rows = liveSessionRows(ctx, profile, instances, all, cached, transcripts, ReadStatusStamps(storage), voiceState)
 	fillSupervisedBy(rows, instances, supervision)
+	fillAutostart(rows, profile)
 	elapsed := time.Since(started)
 	tmuxCalls := tmux.SubprocessStarts() - tmuxBefore
 	health.RecordStatusPass(elapsed, len(instances), tmuxCalls)
@@ -229,6 +233,7 @@ func staticSessionRow(inst *session.Instance, instances []*session.Instance, pro
 func LiveSessionRows(ctx context.Context, profile string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) []SessionRow {
 	rows := liveSessionRows(ctx, profile, instances, all, cached, session.ListedTranscriptPaths(instances), stamps, CurrentVoiceState())
 	fillSupervisedBy(rows, instances, session.NewConductorSupervision(all))
+	fillAutostart(rows, profile)
 	return rows
 }
 
@@ -236,6 +241,25 @@ func LiveSessionRows(ctx context.Context, profile string, instances, all []*sess
 func fillSupervisedBy(rows []SessionRow, instances []*session.Instance, supervision *session.ConductorSupervision) {
 	for i := range rows {
 		rows[i].SupervisedBy = supervision.ListedSupervisor(instances[i])
+	}
+}
+
+func fillAutostart(rows []SessionRow, profile string) {
+	if len(rows) == 0 || profile == "" {
+		return
+	}
+	profileDir, err := session.GetProfileDir(profile)
+	if err != nil {
+		return
+	}
+	enabled := autostart.EnabledIDsInProfileDir(profileDir)
+	if len(enabled) == 0 {
+		return
+	}
+	for i := range rows {
+		if rows[i].SSHHost == "" && enabled[rows[i].ID] {
+			rows[i].Autostart = true
+		}
 	}
 }
 

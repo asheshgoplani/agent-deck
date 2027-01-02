@@ -64,6 +64,10 @@
           "type": "string",
           "format": "date-time"
         },
+        "autostart": {
+          "description": "true when this local session is opted into once-per-boot autostart; absent otherwise",
+          "type": "boolean"
+        },
         "background_work": {
           "$ref": "#/$defs/tmux.BackgroundWork",
           "description": "live; in-flight background work (workflow, agent, bash, monitor) behind substate background-work"

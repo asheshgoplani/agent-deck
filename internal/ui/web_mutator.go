@@ -200,6 +200,11 @@ func (m *WebMutator) StartSession(id string) error {
 		}
 		return inst.VerifySpawned(webSpawnVerifyWait)
 	})
+	if err == nil {
+		if saveErr := m.persistStartedStatus(inst); saveErr != nil {
+			return saveErr
+		}
+	}
 	return err
 }
 
@@ -328,7 +333,44 @@ func (m *WebMutator) RestartSession(id string) error {
 		}
 		return inst.VerifySpawned(webSpawnVerifyWait)
 	})
+	if err == nil {
+		if saveErr := m.persistStartedStatus(inst); saveErr != nil {
+			return saveErr
+		}
+	}
 	return err
+}
+
+// persistStartedStatus writes inst's started status to state.db so web starts
+// and restarts do not leave a stale StatusStopped row behind.
+func (m *WebMutator) persistStartedStatus(inst *session.Instance) error {
+	if m.h == nil || inst == nil {
+		return nil
+	}
+	status := string(inst.GetStatusThreadSafe())
+	tool := inst.GetToolThreadSafe()
+	if m.h.storage != nil {
+		if db := m.h.storage.GetDB(); db != nil {
+			if err := db.WriteStatus(inst.ID, status, tool); err != nil {
+				return fmt.Errorf("persist started status: %w", err)
+			}
+			return nil
+		}
+	}
+	if m.h.profile == "" {
+		return nil
+	}
+	storage, err := session.NewStorageWithProfile(m.h.profile)
+	if err != nil {
+		return fmt.Errorf("open storage: %w", err)
+	}
+	defer storage.Close()
+	if db := storage.GetDB(); db != nil {
+		if err := db.WriteStatus(inst.ID, status, tool); err != nil {
+			return fmt.Errorf("persist started status: %w", err)
+		}
+	}
+	return nil
 }
 
 // persistArchived writes one session's archive timestamp with the scoped

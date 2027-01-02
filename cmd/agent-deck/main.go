@@ -71,6 +71,7 @@ const (
 	tableColGroup     = 15
 	tableColPath      = 40
 	tableColIDDisplay = 12
+	tableColAccount   = 12
 )
 
 // init sets up color profile for consistent terminal colors across environments
@@ -695,6 +696,9 @@ func main() {
 			return
 		case "fleet":
 			handleFleet(profile, args[1:])
+			return
+		case "autostart":
+			handleAutostart(profile, args[1:])
 			return
 		case "mcp":
 			handleMCP(profile, args[1:])
@@ -2025,7 +2029,7 @@ var storeRootQuietCommands = map[string]bool{
 var commandRegistry = map[string]bool{
 	"add": true, "accounts": true, "harness": true, "limits": true, "doctor": true, "perf": true, "health": true, "list": true, "ls": true, "remove": true, "rm": true,
 	"rename": true, "mv": true, "status": true, "profile": true, "update": true,
-	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
+	"session": true, "fleet": true, "autostart": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
@@ -3622,9 +3626,22 @@ func handleList(profile string, args []string) {
 
 	// Table output. STATUS is the live status list --json reports.
 	refreshLiveStatus(instances)
+	autostartEnabled := autostartEnabledIDsForProfile(storage.Profile())
+	showAutostart := false
+	for _, inst := range instances {
+		if strings.TrimSpace(inst.SSHHost) == "" && autostartEnabled[inst.ID] {
+			showAutostart = true
+			break
+		}
+	}
 	fmt.Printf("Profile: %s\n\n", storage.Profile())
-	fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColStatus, "STATUS", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", "ACCOUNT")
-	fmt.Println(strings.Repeat("-", tableColTitle+tableColStatus+tableColGroup+tableColPath+tableColIDDisplay+6))
+	if showAutostart {
+		fmt.Printf("%-*s %-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColStatus, "STATUS", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", tableColAccount, "ACCOUNT", "AUTOSTART")
+		fmt.Println(strings.Repeat("-", tableColTitle+tableColStatus+tableColGroup+tableColPath+tableColIDDisplay+tableColAccount+16))
+	} else {
+		fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColStatus, "STATUS", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", "ACCOUNT")
+		fmt.Println(strings.Repeat("-", tableColTitle+tableColStatus+tableColGroup+tableColPath+tableColIDDisplay+6))
+	}
 	for _, inst := range instances {
 		title := truncate(inst.Title, tableColTitle)
 		group := truncate(inst.GroupPath, tableColGroup)
@@ -3634,7 +3651,15 @@ func handleList(profile string, args []string) {
 		if len(idDisplay) > tableColIDDisplay {
 			idDisplay = idDisplay[:tableColIDDisplay]
 		}
-		fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, title, tableColStatus, listTableStatus(inst.Status, inst.IsArchived()), tableColGroup, group, tableColPath, path, tableColIDDisplay, idDisplay, strconv.Quote(inst.Account))
+		if showAutostart {
+			autoCol := "off"
+			if strings.TrimSpace(inst.SSHHost) == "" && autostartEnabled[inst.ID] {
+				autoCol = "on"
+			}
+			fmt.Printf("%-*s %-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, title, tableColStatus, listTableStatus(inst.Status, inst.IsArchived()), tableColGroup, group, tableColPath, path, tableColIDDisplay, idDisplay, tableColAccount, strconv.Quote(inst.Account), autoCol)
+		} else {
+			fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, title, tableColStatus, listTableStatus(inst.Status, inst.IsArchived()), tableColGroup, group, tableColPath, path, tableColIDDisplay, idDisplay, strconv.Quote(inst.Account))
+		}
 	}
 	fmt.Printf("\nTotal: %d sessions\n", len(instances))
 
@@ -3718,6 +3743,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all, profileRows 
 		ExtraArgs         []string  `json:"extra_args,omitempty"`
 		Color             string    `json:"color,omitempty"` // issue #391
 		Favorite          bool      `json:"favorite,omitempty"`
+		Autostart         bool      `json:"autostart,omitempty"`
 		Archived          bool      `json:"archived"`
 		ArchivedAt        time.Time `json:"archived_at,omitempty"`
 		SupersededBy      string    `json:"superseded_by,omitempty"`
@@ -3774,6 +3800,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all, profileRows 
 	viewers := session.ViewersByTmuxSession(context.Background(), instances)
 	voiceTarget := core.VoiceTargetInstance(voiceState, profileName, instances)
 	supervision := session.NewConductorSupervision(profileRows)
+	autostartEnabled := autostartEnabledIDsForProfile(profileName)
 	var pass session.StatusUpdatePass
 	for i, inst := range instances {
 		// Listings need live status, not native-session discovery. Persisted
@@ -3817,6 +3844,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all, profileRows 
 			ExtraArgs:         inst.ExtraArgs,
 			Color:             inst.Color,
 			Favorite:          inst.Favorite,
+			Autostart:         strings.TrimSpace(inst.SSHHost) == "" && autostartEnabled[inst.ID],
 			Archived:          inst.IsArchived(),
 			ArchivedAt:        inst.ArchivedAtThreadSafe(),
 			SupersededBy:      inst.SupersededByThreadSafe(),
@@ -3984,8 +4012,21 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 		}
 
 		fmt.Printf("\n═══ Profile: %s ═══\n\n", profileName)
-		fmt.Printf("%-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", "ACCOUNT")
-		fmt.Println(strings.Repeat("-", tableColTitle+tableColGroup+tableColPath+tableColIDDisplay+5))
+		autostartEnabled := autostartEnabledIDsForProfile(profileName)
+		showAutostart := false
+		for _, inst := range instances {
+			if strings.TrimSpace(inst.SSHHost) == "" && autostartEnabled[inst.ID] {
+				showAutostart = true
+				break
+			}
+		}
+		if showAutostart {
+			fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", tableColAccount, "ACCOUNT", "AUTOSTART")
+			fmt.Println(strings.Repeat("-", tableColTitle+tableColGroup+tableColPath+tableColIDDisplay+tableColAccount+15))
+		} else {
+			fmt.Printf("%-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", "ACCOUNT")
+			fmt.Println(strings.Repeat("-", tableColTitle+tableColGroup+tableColPath+tableColIDDisplay+5))
+		}
 
 		for _, inst := range instances {
 			title := truncate(inst.Title, tableColTitle)
@@ -3995,7 +4036,15 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			if len(idDisplay) > tableColIDDisplay {
 				idDisplay = idDisplay[:tableColIDDisplay]
 			}
-			fmt.Printf("%-*s %-*s %-*s %-*s %s\n", tableColTitle, title, tableColGroup, group, tableColPath, path, tableColIDDisplay, idDisplay, strconv.Quote(inst.Account))
+			if showAutostart {
+				autoCol := "off"
+				if strings.TrimSpace(inst.SSHHost) == "" && autostartEnabled[inst.ID] {
+					autoCol = "on"
+				}
+				fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, title, tableColGroup, group, tableColPath, path, tableColIDDisplay, idDisplay, tableColAccount, strconv.Quote(inst.Account), autoCol)
+			} else {
+				fmt.Printf("%-*s %-*s %-*s %-*s %s\n", tableColTitle, title, tableColGroup, group, tableColPath, path, tableColIDDisplay, idDisplay, strconv.Quote(inst.Account))
+			}
 		}
 		fmt.Printf("(%d sessions)\n", len(instances))
 		totalSessions += len(instances)
@@ -5433,6 +5482,7 @@ func printHelp() {
 	fmt.Println("  file read        Print a file under [web] file_link_roots [--json]")
 	fmt.Println("  file roots       List [web] file_link_roots [--json]")
 	fmt.Println("  fleet            Detect and recover from a fleet-wide session death")
+	fmt.Println("  autostart        Manage opt-in, once-per-boot session autostart")
 	fmt.Println("  mcp              Manage MCP servers")
 	fmt.Println("  skill            Manage project skills")
 	fmt.Println("  secret           Store API keys for sessions (env = { KEY = \"secret:NAME\" })")

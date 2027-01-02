@@ -1072,6 +1072,63 @@ Recovery only ever writes the rows it restarted, one at a time, through a
 targeted write with no table sweep — a session added by another process during
 the (multi-minute) sweep can never be lost.
 
+## Autostart Commands
+
+Opt-in, once-per-boot session autostart. Only local, non-archived sessions you
+explicitly enable are started after a host reboot, at most once per boot per
+enable toggle. Sessions stopped deliberately (`session stop` or `/exit`) stay
+stopped across reboots until started again or re-enabled with `autostart enable`.
+Sessions stopped by the idle timeout count as stopped and stay off across
+reboots until started again or re-enabled. Opted-in sessions also show up in
+`agent-deck list` (table `AUTOSTART` column when any session is opted in, and
+`"autostart": true` in `--json`) and `agent-deck session show` (`Autostart: on`
+and `"autostart": true`).
+
+### autostart list
+
+```bash
+agent-deck autostart [list] [id|title] [--json] [-q]
+```
+
+Lists local sessions in the resolved profile with their autostart policy (`on`/`off`),
+current session state, and current-boot outcome (`handled`, `pending`, `stopped (manual)`,
+`auth-hold`, `retrying (N/3)`, `retry-limit (3/3)`, or `missing` for deleted registrations).
+
+### autostart enable / disable
+
+```bash
+agent-deck autostart enable <id|title> [--json]
+agent-deck autostart disable <id|title> [--json]
+```
+
+Matches only an exact session ID or unique exact title (preserving whitespace).
+`enable` refuses missing, archived, and remote/SSH sessions. Running `enable` on
+a currently stopped session schedules it to start at the next boot (a subsequent
+stop keeps it off again). `disable` never stops a running session and can clear
+stale registrations for deleted sessions. Toggling `disable` then `enable` mints
+a fresh token so the session can retry during the current boot without resetting
+other sessions' boot ledger.
+
+### autostart run
+
+```bash
+agent-deck autostart run [--once] [--watch] [--all-profiles] [--poll 15s] [--retry 60s] [--max-attempts 3] [--json]
+```
+
+Runs the once-per-boot reconciler. By default runs a bounded boot pass (retrying
+confirmed failures up to `--max-attempts` with `--retry` backoff) and exits
+cleanly. Pass `--once` for a single immediate pass, or `--watch` for continuous
+polling. Start intent is recorded before launching so an interrupted or
+uncertain start is not repeated automatically during the same boot; a full
+group retries without queueing (raise the group cap with `group update --max-concurrent`
+to start more than one session in a group per boot). A manual `session stop` or
+`autostart disable` racing in the brief window between the pass's final
+pre-start check and tmux spawn can still be superseded by the in-flight start.
+
+To run at boot from your OS service manager, invoke `agent-deck autostart run --all-profiles`:
+- **Linux (`systemd --user`):** create `~/.config/systemd/user/agent-deck-autostart.service` with `Type=oneshot`, `RemainAfterExit=yes`, `KillMode=process`, `ExecStart=/path/to/agent-deck autostart run --all-profiles`, and `WantedBy=default.target`, then run `systemctl --user enable agent-deck-autostart.service`.
+- **macOS (`launchd`):** create a LaunchAgent plist under `~/Library/LaunchAgents/` with `<key>RunAtLoad</key><true/>` running `/path/to/agent-deck autostart run --all-profiles`.
+
 ## Worktree Commands
 
 ### worktree list
