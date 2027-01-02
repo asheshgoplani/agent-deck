@@ -577,6 +577,8 @@ auto_cleanup = true            # Remove containers on session kill
 seed_credentials_from_keychain = false  # macOS: copy the Keychain Claude token into a new sandbox once (forks the host login, see sandbox.md)
 environment = []               # Host env vars to pass into container
 volume_ignores = []            # Directories to exclude from project mount
+extra_volumes = {}             # Read-write bind mounts (host → container)
+extra_ro_volumes = {}          # Read-only bind mounts (host → container)
 ```
 
 | Key | Type | Default | Description |
@@ -590,6 +592,14 @@ volume_ignores = []            # Directories to exclude from project mount
 | `seed_credentials_from_keychain` | bool | `false` | macOS only. Copy the Claude Code Keychain token into a sandbox that has no `.credentials.json` yet. Off, the sandbox logs in on its own (`/login` inside the sandbox). On, the one-time copy forks the host's OAuth refresh chain once; see the single-owner rule in the sandbox reference. |
 | `environment` | array | `[]` | Host environment variable names to forward into containers. |
 | `volume_ignores` | array | `[]` | Use single directory names to exclude from the project bind mount (e.g. `["node_modules", ".git"]`). Their destinations must be distinct from repository mounts and extra volumes. |
+| `extra_volumes` | map | `{}` | Additional read-write bind mounts. Agent Deck logs a warning and skips mappings with empty, relative, or restricted paths, or host paths it cannot resolve. |
+| `extra_ro_volumes` | map | `{}` | Additional read-only bind mounts. A rejected path mapping prevents container creation. |
+
+Both options map absolute host paths to absolute container paths (e.g. `{ "/host/path" = "/container/path" }`). Agent Deck resolves host symlinks and rejects restricted paths. Mount changes take effect when you create a new container.
+
+For both options, Agent Deck checks the final set of mounts before creating the container. Duplicate container destinations or a colon in any resolved host path or container destination prevent container creation.
+
+Files mounted read-only remain writable through any other read-write mount that exposes them, including the project mount at `/workspace`.
 
 ## [worktree] Section
 

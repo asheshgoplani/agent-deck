@@ -754,6 +754,10 @@ func buildSandboxConfig(
 		configOpts = append(configOpts, docker.WithExtraVolumes(userCfg.Docker.ExtraVolumes))
 	}
 
+	if userCfg != nil && len(userCfg.Docker.ExtraROVolumes) > 0 {
+		configOpts = append(configOpts, docker.WithExtraROVolumes(userCfg.Docker.ExtraROVolumes))
+	}
+
 	if userCfg != nil && len(userCfg.Docker.EnvironmentValues) > 0 {
 		configOpts = append(configOpts, docker.WithEnvironment(userCfg.Docker.EnvironmentValues))
 	}

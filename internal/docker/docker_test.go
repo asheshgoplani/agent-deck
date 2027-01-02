@@ -363,17 +363,67 @@ func TestNewContainerConfig_ExtraVolumes_BlocksSystemPaths(t *testing.T) {
 		)
 		require.Len(t, cfg.volumes, 1, "expected %s to be blocked", hostPath)
 	}
+}
 
-	secretDirs := []string{"/home/user/.gnupg", "/home/user/.aws"}
-	for _, hostPath := range secretDirs {
-		cfg := NewContainerConfig("/project",
-			WithExtraVolumes(map[string]string{
-				hostPath: "/root/target",
-			}),
-		)
-		// Either fails EvalSymlinks (non-existent on macOS) or blocked by base name.
-		require.Len(t, cfg.volumes, 1, "expected %s to be blocked", hostPath)
+func TestValidateExtraVolumes_HomeSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	const blocked = "host path is a home-relative secret directory"
+
+	for _, dir := range []string{".gnupg", ".aws", ".azure", ".config"} {
+		t.Run(dir, func(t *testing.T) {
+			secret := filepath.Join(home, dir, "nested", "credentials")
+			project := filepath.Join(home, "project", dir, "settings")
+			sibling := filepath.Join(home, dir+"-backup", "settings")
+			for _, path := range []string{secret, project, sibling} {
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, nil, 0o600))
+			}
+			link := filepath.Join(home, dir+"-link")
+			require.NoError(t, os.Symlink(secret, link))
+
+			for _, path := range []string{secret, link, filepath.Dir(project)} {
+				_, _, reason := validateExtraVolume(path, "/data")
+				require.Equal(t, blocked, reason, "%s", path)
+			}
+			for _, path := range []string{project, sibling} {
+				_, _, reason := validateExtraVolume(path, "/data")
+				require.Empty(t, reason, "%s", path)
+			}
+		})
 	}
+}
+
+func TestValidateExtraVolumes_SymlinkedSecretDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aws")
+	target := filepath.Join(home, "vault")
+	require.NoError(t, os.Mkdir(target, 0o700))
+	require.NoError(t, os.Symlink(target, root))
+	credentials := filepath.Join(target, "credentials")
+	require.NoError(t, os.WriteFile(credentials, nil, 0o600))
+
+	// A link pointing out of the secret directory still uses a blocked input path.
+	sibling := target + "-backup"
+	require.NoError(t, os.WriteFile(sibling, nil, 0o600))
+	outbound := filepath.Join(root, "outbound")
+	require.NoError(t, os.Symlink(sibling, outbound))
+
+	for _, path := range []string{root, filepath.Join(root, "credentials"), target, credentials, outbound} {
+		_, _, reason := validateExtraVolume(path, "/data")
+		require.Equal(t, "host path is a home-relative secret directory", reason, "%s", path)
+	}
+	_, _, reason := validateExtraVolume(sibling, "/data")
+	require.Empty(t, reason)
+
+	volumes := map[string]string{credentials: "/data"}
+	ro := NewContainerConfig("/project", WithExtraROVolumes(volumes))
+	require.ErrorContains(t, ro.validateMounts(), "host path is a home-relative secret directory")
+	require.Len(t, ro.volumes, 1)
+	rw := NewContainerConfig("/project", WithExtraVolumes(volumes))
+	require.NoError(t, rw.validateMounts())
+	require.Len(t, rw.volumes, 1)
 }
 
 func TestNewContainerConfig_ExtraVolumes_BlocksContainerPaths(t *testing.T) {
@@ -447,6 +497,70 @@ func TestNewContainerConfig_ExtraVolumes(t *testing.T) {
 	require.Len(t, cfg.volumes, 2)
 	require.Equal(t, resolvedDir, cfg.volumes[1].hostPath)
 	require.Equal(t, "/container/data", cfg.volumes[1].containerPath)
+}
+
+func TestNewContainerConfig_ExtraROVolumes(t *testing.T) {
+	t.Parallel()
+
+	safeDir := t.TempDir()
+	resolvedSafe, err := filepath.EvalSymlinks(safeDir)
+	require.NoError(t, err)
+
+	cfg := NewContainerConfig("/project",
+		WithExtraROVolumes(map[string]string{
+			safeDir: "/container/task",
+		}),
+	)
+
+	// A valid read-only mount is accepted and mounted :ro.
+	require.NoError(t, cfg.validateMounts())
+	require.Len(t, cfg.volumes, 2) // Project mount + read-only extra volume.
+	require.Equal(t, resolvedSafe, cfg.volumes[1].hostPath)
+	require.Equal(t, "/container/task", cfg.volumes[1].containerPath)
+	require.True(t, cfg.volumes[1].readOnly, "extra_ro_volumes must mount read-only")
+}
+
+func TestNewContainerConfig_ExtraROVolumes_RejectsBlocked(t *testing.T) {
+	t.Parallel()
+
+	// Use an existing host path so validation reaches the container blocklist.
+	host := t.TempDir()
+	cfg := NewContainerConfig("/project",
+		WithExtraROVolumes(map[string]string{
+			host: "/root",
+		}),
+	)
+
+	err := cfg.validateMounts()
+	require.ErrorContains(t, err, "read-only extra volume mount rejected")
+	require.ErrorContains(t, err, "fix the path")
+	require.NotContains(t, err.Error(), "extra_volumes")
+	require.ErrorContains(t, err, host+" -> /root: container path is blocklisted")
+}
+
+func TestNewContainerConfig_ExtraROVolumes_PreservesRejection(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		option ContainerConfigOption
+		want   string
+	}{
+		{"invalid repository", WithMultiRepoPaths([]string{"/bad:repo"}), `invalid repository mount directory "bad:repo"`},
+		{"invalid volume ignore", WithVolumeIgnores([]string{"bad/ignore"}), `invalid volume ignore directory "bad/ignore"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := t.TempDir()
+			cfg := NewContainerConfig("/project",
+				WithExtraROVolumes(map[string]string{host: "/root"}),
+				tc.option,
+			)
+
+			err := cfg.validateMounts()
+			require.ErrorContains(t, err, host+" -> /root: container path is blocklisted")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 func TestNewContainerConfig_ExtraVolumes_SkipsEmpty(t *testing.T) {
