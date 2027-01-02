@@ -404,6 +404,41 @@ func TestDeliveryE2E_SendToBusyClaudeIsQueuedAndLandsOnce(t *testing.T) {
 	}
 }
 
+// TestDeliveryE2E_WaitTimeoutReportsDelivery: a --wait send whose turn
+// outlasts --timeout exits 1, and its JSON says the message was delivered, so
+// a caller does not report it failed or send it again.
+func TestDeliveryE2E_WaitTimeoutReportsDelivery(t *testing.T) {
+	parallelSubprocessTest(t)
+	e := newDeliveryEnv(t)
+	f := e.startFake("wait-target", "idle", "")
+	e.setPhase(f, "idle")
+
+	msg := deliveryToken("WAIT_TIMEOUT")
+	type result struct {
+		out, errOut string
+		code        int
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, errOut, code := e.run("", nil, "session", "send", f.id, msg, "--wait", "--timeout", "8s", "--json")
+		done <- result{out, errOut, code}
+	}()
+	issue2530WaitFor(t, 8*time.Second, "the target to take the message", func() bool { return f.received(t, msg) > 0 })
+	e.setPhase(f, "busy")
+
+	res := <-done
+	var got struct {
+		Delivery, Completion string
+		Submitted            bool
+	}
+	if err := json.Unmarshal([]byte(res.out), &got); err != nil {
+		t.Fatalf("send JSON: %v\n%s%s", err, res.out, res.errOut)
+	}
+	if res.code != 1 || got.Delivery != "submitted" || got.Completion != "timeout" || !got.Submitted {
+		t.Fatalf("exit %d, %+v; want exit 1, delivery submitted, completion timeout\n%s", res.code, got, res.out)
+	}
+}
+
 // TestDeliveryE2E_ForeignDraftIsNeverWiped: an operator is typing in the
 // target's composer. A send refuses without touching the draft (#2263: the
 // guard pressed Ctrl-C, which wipes it and, twice, exits Claude), and a
